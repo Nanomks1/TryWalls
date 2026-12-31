@@ -1,1 +1,28 @@
-
+name: Bootstrap phase 0
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+jobs:
+  bootstrap:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and verify phase 0 files
+        run: |
+          curl -fsSL -o phase0.zip "https://muse.ai/files/1547755235079278/1314306390909038/tnlkoudzslt1u4gv9pcaexy0/trywalls-phase0.zip"
+          echo "f15324263ecdb6f72606b0d897869b05f3dd1350672d090173a71dc535c74cfb  phase0.zip" | sha256sum -c -
+          unzip -o phase0.zip
+          rm phase0.zip .github/workflows/bootstrap.yml
+      - name: Commit files to the repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Phase 0: project foundation"
+          git push
+      - name: Start the APK build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build-apk.yml --ref main

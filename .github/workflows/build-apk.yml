@@ -1,0 +1,66 @@
+name: Build APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: build-apk
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.14.5'
+      - name: Version number (changes with every build)
+        env:
+          N: ${{ github.run_number }}
+        run: |
+          G=app/build.gradle.kts
+          K=$((N - 1)); [ $K -lt 0 ] && K=0
+          VN="$((1 + K / 100)).$((K / 10 % 10)).$((K % 10))"
+          sed -i "s/versionCode = [0-9][0-9]*/versionCode = $N/; s/versionName = \"[^\"]*\"/versionName = \"$VN\"/" $G
+          grep -q "versionCode = $N$" $G || { echo "versionCode was not updated"; exit 1; }
+          grep -q "versionName = \"$VN\"" $G || { echo "versionName was not updated"; exit 1; }
+          echo "VN=$VN" >> $GITHUB_ENV
+          echo "Version: $VN (code $N)"
+      - name: Build release APK
+        run: gradle assembleRelease --stacktrace
+      - name: Sign APK
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS_IN: ${{ secrets.KEY_ALIAS }}
+          KEY_PASS_IN: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          MISSING=""
+          [ -z "$KS_B64" ] && MISSING="$MISSING KEYSTORE_BASE64"
+          [ -z "$KS_PASS" ] && MISSING="$MISSING KEYSTORE_PASSWORD"
+          [ -z "$KEY_ALIAS_IN" ] && MISSING="$MISSING KEY_ALIAS"
+          [ -z "$KEY_PASS_IN" ] && MISSING="$MISSING KEY_PASSWORD"
+          if [ -n "$MISSING" ]; then
+            echo "::error::Missing repository secrets:$MISSING"
+            echo "Add them in Settings -> Secrets and variables -> Actions, then re-run."
+            exit 1
+          fi
+          echo "$KS_B64" | tr -d ' \r\n' | base64 -d > trywalls.p12 || { echo "::error::KEYSTORE_BASE64 is not valid base64"; exit 1; }
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          $BT/zipalign -f -p 4 app/build/outputs/apk/release/app-release-unsigned.apk aligned.apk
+          $BT/apksigner sign --ks trywalls.p12 --ks-pass env:KS_PASS \
+            --ks-key-alias "$KEY_ALIAS_IN" --key-pass env:KEY_PASS_IN \
+            --out trywalls-release.apk aligned.apk
+          $BT/apksigner verify trywalls-release.apk
+          echo "Signed OK"
+      - name: Name the APK by version
+        run: mv trywalls-release.apk "trywalls-v$VN.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trywalls-v${{ env.VN }}
+          path: trywalls-v${{ env.VN }}.apk

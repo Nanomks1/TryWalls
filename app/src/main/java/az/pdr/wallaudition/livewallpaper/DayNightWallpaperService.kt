@@ -21,13 +21,27 @@ import android.view.SurfaceHolder
  */
 class DayNightWallpaperService : WallpaperService() {
 
-    override fun onCreateEngine(): Engine = DayNightEngine()
+    private val engines = mutableSetOf<DayNightEngine>()
+
+    override fun onCreateEngine(): Engine = DayNightEngine().also { engines += it }
+
+    // Engine has no onConfigurationChanged; the Service receives theme
+    // changes and forwards them so day/night switching reacts immediately.
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        engines.forEach { it.onThemeChanged() }
+    }
 
     inner class DayNightEngine : Engine() {
 
         private var visible = false
         private var cachedBitmap: Bitmap? = null
         private var cachedKey: String? = null
+
+        override fun onDestroy() {
+            engines -= this
+            super.onDestroy()
+        }
 
         override fun onVisibilityChanged(visible: Boolean) {
             this.visible = visible
@@ -44,8 +58,7 @@ class DayNightWallpaperService : WallpaperService() {
             draw()
         }
 
-        override fun onConfigurationChanged(newConfig: Configuration) {
-            super.onConfigurationChanged(newConfig)
+        fun onThemeChanged() {
             cachedKey = null
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 notifyColorsChanged()

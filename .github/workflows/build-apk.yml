@@ -60,7 +60,7 @@ jobs:
           echo "Signed OK"
       - name: Name the APK by version
         run: mv wallaudition-release.apk "wallaudition-v$VN.apk"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wallaudition-v${{ env.VN }}
           path: wallaudition-v${{ env.VN }}.apk

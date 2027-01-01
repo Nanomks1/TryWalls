@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Phase 2.2 — Honest Color Default & Floating Bar Customization
+- Switched default live-wallpaper color mode from `Fast` to **`Honest`**
+  (migrated via `color_mode_v2` while keeping the `Fast` toggle).
+- Added top-strip luminance analysis (`WallpaperColorsMath`) inside
+  `onComputeColors()` on Android 12+ so bright skies/foggy tops over darker
+  foregrounds reliably set `HINT_SUPPORTS_DARK_TEXT` (with hysteresis).
+- Added inline floating bar customization drawer (`⚙`): **Opacity slider
+  (30%–100%)**, **Size presets (Compact / Normal / Large)**, **1-row / 2-row
+  mode**, **optional haptics**, **3-second Peek**, and persistent bar
+  position / collapsed-bubble memory.
+- Polished floating bar buttons with visible pill fills and borders,
+  uniform single-line `48dp` minimum touch targets, and aligned `Stop`
+  height with the rest of the top row.
+- Added unit tests for `WallpaperColorsMath`, Honest default, and opacity
+  clamping, plus matching EN/AR strings.
+
 ### Phase 2.1 — Real-Phone Fixes (Preview, Restricted Settings & Dock Spacing)
 - Preloaded and persisted the active filter's wallpaper URI before opening
   the system live wallpaper chooser so the preview and Home screen display

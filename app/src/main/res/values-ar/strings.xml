@@ -76,4 +76,16 @@
     <string name="live_open_app_info">معلومات التطبيق</string>
     <string name="live_engine_empty_hint">افتح WallAudition واضغط «جلسة حية» لبدء معاينة خلفياتك.</string>
     <string name="live_engine_decode_error">تعذّر تحميل هذه الصورة. جرّب التالية أو افتح WallAudition.</string>
+    <string name="live_bar_peek">نظرة</string>
+    <string name="live_bar_peek_desc">إخفاء الشريط 3 ثوانٍ لرؤية الخلفية صافية</string>
+    <string name="live_bar_options">خيارات الشريط</string>
+    <string name="live_bar_opacity">الشفافية %1$d%%</string>
+    <string name="live_bar_opacity_desc">درجة شفافية الشريط العائم</string>
+    <string name="live_bar_two_rows">صفّان</string>
+    <string name="live_bar_one_row">صف واحد</string>
+    <string name="live_bar_size_compact">الحجم: صغير</string>
+    <string name="live_bar_size_normal">الحجم: عادي</string>
+    <string name="live_bar_size_large">الحجم: مريح</string>
+    <string name="live_bar_haptics_on">اهتزاز: مفعّل</string>
+    <string name="live_bar_haptics_off">اهتزاز: متوقف</string>
 </resources>

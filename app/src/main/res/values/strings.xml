@@ -76,4 +76,16 @@
     <string name="live_open_app_info">App info</string>
     <string name="live_engine_empty_hint">Open WallAudition and tap Live session to pick a wallpaper folder.</string>
     <string name="live_engine_decode_error">Could not load this image. Try Next or reopen WallAudition.</string>
+    <string name="live_bar_peek">Peek</string>
+    <string name="live_bar_peek_desc">Hide the bar for 3 seconds to view the wallpaper clearly</string>
+    <string name="live_bar_options">Bar options</string>
+    <string name="live_bar_opacity">Opacity %1$d%%</string>
+    <string name="live_bar_opacity_desc">Floating bar transparency</string>
+    <string name="live_bar_two_rows">2 rows</string>
+    <string name="live_bar_one_row">1 row</string>
+    <string name="live_bar_size_compact">Size: S</string>
+    <string name="live_bar_size_normal">Size: M</string>
+    <string name="live_bar_size_large">Size: L</string>
+    <string name="live_bar_haptics_on">Haptics: On</string>
+    <string name="live_bar_haptics_off">Haptics: Off</string>
 </resources>

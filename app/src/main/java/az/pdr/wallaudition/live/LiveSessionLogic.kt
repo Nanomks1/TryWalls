@@ -2,18 +2,45 @@ package az.pdr.wallaudition.live
 
 /**
  * Color update mode for the live wallpaper engine:
- * - FAST (default): swap bitmaps immediately without calling notifyColorsChanged(),
- *   avoiding distracting launcher clock/accent flicker during rapid sorting.
- * - HONEST: trigger system color extraction after pausing, strictly respecting
- *   Android's 1-second minimum throttle.
+ * - HONEST (default): trigger system color extraction after pausing, strictly
+ *   respecting Android's 1-second minimum throttle so status-bar text adapts
+ *   truthfully to bright and dark wallpapers.
+ * - FAST: swap bitmaps immediately without calling notifyColorsChanged(),
+ *   avoiding launcher accent flicker during rapid browsing.
  */
 enum class ColorUpdateMode { FAST, HONEST }
 
 /** Horizontal home-screen paging behavior for the live wallpaper. */
 enum class ScrollMode { CENTERED, SCROLLING }
 
+/** Scale preset for the floating session bar. */
+enum class FloatingBarSize { COMPACT, NORMAL, LARGE }
+
+/** User-customizable appearance and memory settings for the floating bar. */
+data class FloatingBarSettings(
+    val opacity: Float = DEFAULT_OPACITY,
+    val size: FloatingBarSize = FloatingBarSize.NORMAL,
+    val showUtilityRow: Boolean = true,
+    val hapticsEnabled: Boolean = true,
+    val lastX: Int = -1,
+    val lastY: Int = -1,
+    val lastCollapsed: Boolean = false,
+) {
+    fun clamped(): FloatingBarSettings = copy(
+        opacity = opacity.coerceIn(MIN_OPACITY, MAX_OPACITY),
+    )
+
+    companion object {
+        const val MIN_OPACITY = 0.30f
+        const val MAX_OPACITY = 1.00f
+        const val DEFAULT_OPACITY = 0.90f
+    }
+}
+
 object LiveSessionLogic {
     const val MIN_COLOR_UPDATE_INTERVAL_MS = 1100L
+    const val PEEK_DURATION_MS = 3000L
+    val DEFAULT_COLOR_MODE: ColorUpdateMode = ColorUpdateMode.HONEST
 
     fun wrapIndex(index: Int, size: Int): Int {
         if (size <= 0) return -1

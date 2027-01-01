@@ -28,8 +28,9 @@ data class LiveSessionState(
     val filter: LibraryFilter = LibraryFilter.ALL,
     val decisions: Map<String, Decision> = emptyMap(),
     val resolvedFingerprints: Map<String, String> = emptyMap(),
-    val colorMode: ColorUpdateMode = ColorUpdateMode.FAST,
+    val colorMode: ColorUpdateMode = LiveSessionLogic.DEFAULT_COLOR_MODE,
     val scrollMode: ScrollMode = ScrollMode.CENTERED,
+    val barSettings: FloatingBarSettings = FloatingBarSettings(),
     val canUndo: Boolean = false,
     val endedNoticePending: Boolean = false,
 ) {
@@ -75,6 +76,7 @@ class LiveSessionController private constructor(context: Context) {
             filter = readLastFilter(),
             colorMode = readColorMode(),
             scrollMode = readScrollMode(),
+            barSettings = readBarSettings(),
         ),
     )
     val state: StateFlow<LiveSessionState> = _state.asStateFlow()
@@ -149,6 +151,7 @@ class LiveSessionController private constructor(context: Context) {
             resolvedFingerprints = initialFingerprints.toMap(),
             colorMode = readColorMode(),
             scrollMode = readScrollMode(),
+            barSettings = readBarSettings(),
             canUndo = hasUndo,
             endedNoticePending = false,
         )
@@ -342,6 +345,42 @@ class LiveSessionController private constructor(context: Context) {
         _state.update { it.copy(scrollMode = nextMode) }
     }
 
+    fun updateBarOpacity(opacity: Float) {
+        updateBarSettings { it.copy(opacity = opacity).clamped() }
+    }
+
+    fun cycleBarSize() {
+        val sizes = FloatingBarSize.entries
+        updateBarSettings { current ->
+            val next = sizes[(sizes.indexOf(current.size) + 1) % sizes.size]
+            current.copy(size = next)
+        }
+    }
+
+    fun toggleUtilityRow() {
+        updateBarSettings { it.copy(showUtilityRow = !it.showUtilityRow) }
+    }
+
+    fun toggleHaptics() {
+        updateBarSettings { it.copy(hapticsEnabled = !it.hapticsEnabled) }
+    }
+
+    fun saveBarPosition(x: Int, y: Int, collapsed: Boolean) {
+        val updated = _state.value.barSettings.copy(
+            lastX = x,
+            lastY = y,
+            lastCollapsed = collapsed,
+        )
+        persistBarSettings(updated)
+        _state.update { it.copy(barSettings = updated) }
+    }
+
+    private fun updateBarSettings(transform: (FloatingBarSettings) -> FloatingBarSettings) {
+        val updated = transform(_state.value.barSettings).clamped()
+        persistBarSettings(updated)
+        _state.update { it.copy(barSettings = updated) }
+    }
+
     fun stopSession(showAndroid14Reminder: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
         prefs.edit()
             .putBoolean(KEY_SESSION_ACTIVE, false)
@@ -397,10 +436,37 @@ class LiveSessionController private constructor(context: Context) {
             LibraryFilter.valueOf(prefs.getString(KEY_LAST_FILTER, null) ?: "")
         }.getOrDefault(LibraryFilter.ALL)
 
+    private fun persistBarSettings(settings: FloatingBarSettings) {
+        prefs.edit()
+            .putFloat(KEY_BAR_OPACITY, settings.opacity)
+            .putString(KEY_BAR_SIZE, settings.size.name)
+            .putBoolean(KEY_BAR_UTILITY_ROW, settings.showUtilityRow)
+            .putBoolean(KEY_BAR_HAPTICS, settings.hapticsEnabled)
+            .putInt(KEY_BAR_LAST_X, settings.lastX)
+            .putInt(KEY_BAR_LAST_Y, settings.lastY)
+            .putBoolean(KEY_BAR_LAST_COLLAPSED, settings.lastCollapsed)
+            .apply()
+    }
+
+    private fun readBarSettings(): FloatingBarSettings {
+        val size = runCatching {
+            FloatingBarSize.valueOf(prefs.getString(KEY_BAR_SIZE, null) ?: "")
+        }.getOrDefault(FloatingBarSize.NORMAL)
+        return FloatingBarSettings(
+            opacity = prefs.getFloat(KEY_BAR_OPACITY, FloatingBarSettings.DEFAULT_OPACITY),
+            size = size,
+            showUtilityRow = prefs.getBoolean(KEY_BAR_UTILITY_ROW, true),
+            hapticsEnabled = prefs.getBoolean(KEY_BAR_HAPTICS, true),
+            lastX = prefs.getInt(KEY_BAR_LAST_X, -1),
+            lastY = prefs.getInt(KEY_BAR_LAST_Y, -1),
+            lastCollapsed = prefs.getBoolean(KEY_BAR_LAST_COLLAPSED, false),
+        ).clamped()
+    }
+
     private fun readColorMode(): ColorUpdateMode =
         runCatching {
             ColorUpdateMode.valueOf(prefs.getString(KEY_COLOR_MODE, null) ?: "")
-        }.getOrDefault(ColorUpdateMode.FAST)
+        }.getOrDefault(LiveSessionLogic.DEFAULT_COLOR_MODE)
 
     private fun readScrollMode(): ScrollMode =
         runCatching {
@@ -408,13 +474,21 @@ class LiveSessionController private constructor(context: Context) {
         }.getOrDefault(ScrollMode.CENTERED)
 
     companion object {
-        private const val KEY_COLOR_MODE = "color_mode"
+        // v2 key upgrades existing installs to the new Honest default while preserving future toggles.
+        private const val KEY_COLOR_MODE = "color_mode_v2"
         private const val KEY_SCROLL_MODE = "scroll_mode"
         private const val KEY_LAST_URI = "last_uri"
         private const val KEY_LAST_FILTER = "last_filter"
         private const val KEY_LAST_INDEX = "last_index"
         private const val KEY_SESSION_ACTIVE = "session_active"
         private const val KEY_AWAITING_APPLY = "awaiting_apply"
+        private const val KEY_BAR_OPACITY = "bar_opacity"
+        private const val KEY_BAR_SIZE = "bar_size"
+        private const val KEY_BAR_UTILITY_ROW = "bar_utility_row"
+        private const val KEY_BAR_HAPTICS = "bar_haptics"
+        private const val KEY_BAR_LAST_X = "bar_last_x"
+        private const val KEY_BAR_LAST_Y = "bar_last_y"
+        private const val KEY_BAR_LAST_COLLAPSED = "bar_last_collapsed"
 
         @Volatile
         private var instance: LiveSessionController? = null

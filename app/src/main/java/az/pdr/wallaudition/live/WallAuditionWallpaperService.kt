@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
 import android.text.Layout
@@ -55,7 +56,7 @@ class WallAuditionWallpaperService : WallpaperService() {
         private var surfaceHeight: Int = 0
         private var currentXOffset: Float = 0.5f
         private var currentScrollMode: ScrollMode = ScrollMode.CENTERED
-        private var currentColorMode: ColorUpdateMode = ColorUpdateMode.FAST
+        private var currentColorMode: ColorUpdateMode = LiveSessionLogic.DEFAULT_COLOR_MODE
         private var visible: Boolean = false
 
         private val emptyBgColor = Color.rgb(0x1B, 0x20, 0x19)
@@ -139,7 +140,46 @@ class WallAuditionWallpaperService : WallpaperService() {
                 val bmp = cachedBitmap
                 if (bmp != null && !bmp.isRecycled) bmp else null
             } ?: return null
-            return runCatching { WallpaperColors.fromBitmap(bitmapCopy) }.getOrNull()
+            return runCatching {
+                val base = WallpaperColors.fromBitmap(bitmapCopy)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val topLum = computeTopStripLuminance(bitmapCopy)
+                    val updatedHints = WallpaperColorsMath.applyDarkTextHint(
+                        baseHints = base.colorHints,
+                        darkTextFlag = WallpaperColors.HINT_SUPPORTS_DARK_TEXT,
+                        topLuminance = topLum,
+                    )
+                    WallpaperColors(
+                        base.primaryColor,
+                        base.secondaryColor,
+                        base.tertiaryColor,
+                        updatedHints,
+                    )
+                } else {
+                    base
+                }
+            }.getOrNull()
+        }
+
+        private fun computeTopStripLuminance(bitmap: Bitmap): Double {
+            val stripHeight = (bitmap.height * WallpaperColorsMath.TOP_STRIP_FRACTION)
+                .toInt()
+                .coerceIn(1, bitmap.height)
+            // Sample a compact grid across the top strip for fast, zero-GC measurement.
+            val cols = bitmap.width.coerceAtMost(24).coerceAtLeast(1)
+            val rows = stripHeight.coerceAtMost(10).coerceAtLeast(1)
+            val stepX = (bitmap.width / cols).coerceAtLeast(1)
+            val stepY = (stripHeight / rows).coerceAtLeast(1)
+            val samples = IntArray(cols * rows)
+            var idx = 0
+            for (r in 0 until rows) {
+                val y = (r * stepY).coerceAtMost(stripHeight - 1)
+                for (c in 0 until cols) {
+                    val x = (c * stepX).coerceAtMost(bitmap.width - 1)
+                    samples[idx++] = bitmap.getPixel(x, y)
+                }
+            }
+            return WallpaperColorsMath.averageLuminance(samples)
         }
 
         override fun onDestroy() {

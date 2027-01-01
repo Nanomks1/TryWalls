@@ -55,3 +55,9 @@
 - 2027-01-01: Owner chose the final name **WallAudition**, replacing the
   working name TryWalls. Display name, README, privacy, and store draft
   renamed; package remains az.pdr.wallaudition pending owner's call.
+- 2027-01-01: Owner chose the calm olive accent (#8FAE6B on dark) from
+  visual options; icon mark kept as phone + olive icon grid.
+- 2027-01-01: Owner chose IBM Plex Sans Arabic (Regular/Medium/SemiBold/
+  Bold bundled, OFL 1.1 license in docs/IBM-Plex-OFL.txt) over Baloo
+  Bhaijaan 2 and system font. Identity complete: WallAudition, olive,
+  Plex Arabic, phone+grid icon.

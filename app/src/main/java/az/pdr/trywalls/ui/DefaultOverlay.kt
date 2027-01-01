@@ -26,7 +26,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import az.pdr.trywalls.overlay.RealOverlay
 import az.pdr.trywalls.sorting.OverlayMode
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import coil3.compose.AsyncImage
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -43,6 +47,8 @@ fun DefaultOverlay(mode: OverlayMode, gridColumns: Int) {
         OverlayMode.NONE -> Unit
         OverlayMode.HOME -> HomeOverlay(gridColumns)
         OverlayMode.LOCK -> LockOverlay()
+        OverlayMode.REAL_HOME -> RealOverlayImage(home = true)
+        OverlayMode.REAL_LOCK -> RealOverlayImage(home = false)
     }
 }
 
@@ -167,5 +173,19 @@ private fun LockOverlay() {
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun RealOverlayImage(home: Boolean) {
+    val context = LocalContext.current
+    val file = if (home) RealOverlay.homeFile(context) else RealOverlay.lockFile(context)
+    if (file.exists()) {
+        AsyncImage(
+            model = file,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }

@@ -5,7 +5,7 @@ import android.net.Uri
 
 enum class Decision { KEEP, MAYBE, REJECT }
 
-enum class OverlayMode { HOME, LOCK, NONE }
+enum class OverlayMode { HOME, LOCK, REAL_HOME, REAL_LOCK, NONE }
 
 /**
  * Phase 2 persistence: sorting decisions, overlay choice, and resume point.

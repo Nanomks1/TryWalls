@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Slider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -49,6 +52,10 @@ import androidx.compose.ui.unit.dp
 import az.pdr.trywalls.R
 import az.pdr.trywalls.library.LibraryRepository
 import az.pdr.trywalls.library.Wallpaper
+import az.pdr.trywalls.editor.EditState
+import az.pdr.trywalls.editor.EditStore
+import az.pdr.trywalls.editor.WallpaperOutput
+import az.pdr.trywalls.overlay.RealOverlay
 import az.pdr.trywalls.sorting.Decision
 import az.pdr.trywalls.sorting.DecisionStore
 import az.pdr.trywalls.sorting.OverlayMode
@@ -79,6 +86,7 @@ fun LibraryScreen() {
     var state by remember { mutableStateOf<LibraryState>(LibraryState.Scanning) }
     var openIndex by remember { mutableStateOf<Int?>(null) }
     var filter by remember { mutableStateOf(LibraryFilter.ALL) }
+    var showWizard by remember { mutableStateOf(false) }
     val decisions = remember {
         mutableStateMapOf<String, Decision>().apply { putAll(store.loadDecisions()) }
     }
@@ -110,6 +118,11 @@ fun LibraryScreen() {
             repository.saveFolder(uri)
             scan()
         }
+    }
+
+    if (showWizard) {
+        RealOverlayWizard(onClose = { showWizard = false })
+        return
     }
 
     val current = state
@@ -183,6 +196,12 @@ fun LibraryScreen() {
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(start = 20.dp, top = 4.dp),
                 )
+                TextButton(
+                    onClick = { showWizard = true },
+                    modifier = Modifier.padding(start = 12.dp),
+                ) {
+                    Text(stringResource(R.string.real_overlay_title))
+                }
                 val resumeIndex = wallpapers.indexOfFirst {
                     it.uri.toString() == store.lastSeenUri
                 }
@@ -353,6 +372,7 @@ private fun SortingPager(
     onClose: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val storeContext = LocalContext.current
     val pagerState = rememberPagerState(
         initialPage = startIndex,
         pageCount = { wallpapers.size },
@@ -361,9 +381,20 @@ private fun SortingPager(
     var gridColumns by remember { mutableStateOf(store.gridColumns) }
     val undoStack = remember { mutableListOf<UndoEntry>() }
     var canUndo by remember { mutableStateOf(false) }
+    val editStore = remember { EditStore(storeContext) }
+    var editing by remember { mutableStateOf(false) }
+    var edit by remember { mutableStateOf(EditState()) }
+    var outputStatus by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(pagerState.currentPage) {
         store.lastSeenUri = wallpapers[pagerState.currentPage].uri.toString()
+        edit = editStore.load(wallpapers[pagerState.currentPage].uri)
+        outputStatus = null
+    }
+
+    fun updateEdit(newEdit: EditState) {
+        edit = newEdit
+        editStore.save(wallpapers[pagerState.currentPage].uri, newEdit)
     }
 
     fun decide(decision: Decision) {
@@ -402,29 +433,63 @@ private fun SortingPager(
             state = pagerState,
             modifier = Modifier.fillMaxSize(),
         ) { page ->
+            val isCurrent = page == pagerState.currentPage
+            val pageEdit = if (isCurrent) edit else EditState()
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(page) {
-                        var dragY = 0f
-                        detectVerticalDragGestures(
-                            onDragStart = { dragY = 0f },
-                            onVerticalDrag = { _, amount -> dragY += amount },
-                            onDragEnd = {
-                                when {
-                                    dragY < -140f -> decide(Decision.KEEP)
-                                    dragY > 140f -> decide(Decision.REJECT)
-                                }
-                            },
-                        )
+                    .pointerInput(page, editing) {
+                        if (editing) {
+                            // Judgement gestures are off while editing.
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                updateEdit(
+                                    edit.copy(
+                                        scale = (edit.scale * zoom)
+                                            .coerceIn(1f, 4f),
+                                        offsetX = (edit.offsetX +
+                                            pan.x / size.width)
+                                            .coerceIn(-0.5f, 0.5f),
+                                        offsetY = (edit.offsetY +
+                                            pan.y / size.height)
+                                            .coerceIn(-0.5f, 0.5f),
+                                    ),
+                                )
+                            }
+                        } else {
+                            var dragY = 0f
+                            detectVerticalDragGestures(
+                                onDragStart = { dragY = 0f },
+                                onVerticalDrag = { _, amount -> dragY += amount },
+                                onDragEnd = {
+                                    when {
+                                        dragY < -140f -> decide(Decision.KEEP)
+                                        dragY > 140f -> decide(Decision.REJECT)
+                                    }
+                                },
+                            )
+                        }
                     },
             ) {
                 AsyncImage(
                     model = wallpapers[page].uri,
                     contentDescription = wallpapers[page].name,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = pageEdit.scale
+                            scaleY = pageEdit.scale
+                            translationX = pageEdit.offsetX * size.width
+                            translationY = pageEdit.offsetY * size.height
+                        },
                 )
+                if (pageEdit.dim > 0.01f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = pageEdit.dim)),
+                    )
+                }
                 DefaultOverlay(mode = overlayMode, gridColumns = gridColumns)
             }
         }
@@ -442,18 +507,35 @@ private fun SortingPager(
             Box(Modifier.weight(1f))
             ControlButton(
                 text = stringResource(
+                    if (editing) R.string.editor_done else R.string.editor_edit,
+                ),
+                onClick = { editing = !editing },
+            )
+            ControlButton(
+                text = stringResource(
                     when (overlayMode) {
                         OverlayMode.HOME -> R.string.overlay_home
                         OverlayMode.LOCK -> R.string.overlay_lock
+                        OverlayMode.REAL_HOME -> R.string.overlay_real_home
+                        OverlayMode.REAL_LOCK -> R.string.overlay_real_lock
                         OverlayMode.NONE -> R.string.overlay_none
                     },
                 ),
                 onClick = {
-                    overlayMode = when (overlayMode) {
-                        OverlayMode.HOME -> OverlayMode.LOCK
-                        OverlayMode.LOCK -> OverlayMode.NONE
-                        OverlayMode.NONE -> OverlayMode.HOME
+                    val context = storeContext
+                    val modes = buildList {
+                        add(OverlayMode.HOME)
+                        add(OverlayMode.LOCK)
+                        if (RealOverlay.homeFile(context).exists()) {
+                            add(OverlayMode.REAL_HOME)
+                        }
+                        if (RealOverlay.lockFile(context).exists()) {
+                            add(OverlayMode.REAL_LOCK)
+                        }
+                        add(OverlayMode.NONE)
                     }
+                    val nextIndex = (modes.indexOf(overlayMode) + 1) % modes.size
+                    overlayMode = modes[nextIndex]
                     store.overlayMode = overlayMode
                 },
             )
@@ -496,6 +578,36 @@ private fun SortingPager(
                     .background(Color.Black.copy(alpha = 0.45f))
                     .padding(horizontal = 12.dp, vertical = 6.dp),
             )
+            if (editing) {
+                EditPanel(
+                    edit = edit,
+                    status = outputStatus,
+                    onEdit = { updateEdit(it) },
+                    onSet = { target ->
+                        scope.launch {
+                            val ok = WallpaperOutput.setWallpaper(
+                                storeContext, currentWallpaper.uri, edit, target,
+                            )
+                            outputStatus = if (ok) "set" else "failed"
+                        }
+                    },
+                    onExport = {
+                        scope.launch {
+                            val ok = WallpaperOutput.export(
+                                storeContext, currentWallpaper.uri, edit,
+                            )
+                            outputStatus = if (ok) "exported" else "failed"
+                        }
+                    },
+                    onShare = {
+                        scope.launch {
+                            WallpaperOutput.share(
+                                storeContext, currentWallpaper.uri, edit,
+                            )
+                        }
+                    },
+                )
+            }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
@@ -561,5 +673,92 @@ private fun DecisionButton(
         modifier = modifier,
     ) {
         Text(text)
+    }
+}
+
+@Composable
+private fun EditPanel(
+    edit: EditState,
+    status: String?,
+    onEdit: (EditState) -> Unit,
+    onSet: (WallpaperOutput.Target) -> Unit,
+    onExport: () -> Unit,
+    onShare: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color.Black.copy(alpha = 0.55f))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.editor_hint),
+            color = Color.White,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+            text = stringResource(R.string.editor_dim),
+            color = Color.White,
+            style = MaterialTheme.typography.labelMedium,
+        )
+        Slider(
+            value = edit.dim,
+            onValueChange = { onEdit(edit.copy(dim = it)) },
+            valueRange = 0f..0.8f,
+        )
+        Text(
+            text = stringResource(R.string.editor_blur),
+            color = Color.White,
+            style = MaterialTheme.typography.labelMedium,
+        )
+        Slider(
+            value = edit.blur,
+            onValueChange = { onEdit(edit.copy(blur = it)) },
+            valueRange = 0f..1f,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = { onSet(WallpaperOutput.Target.HOME) },
+                modifier = Modifier.weight(1f),
+            ) { Text(stringResource(R.string.editor_set_home)) }
+            Button(
+                onClick = { onSet(WallpaperOutput.Target.LOCK) },
+                modifier = Modifier.weight(1f),
+            ) { Text(stringResource(R.string.editor_set_lock)) }
+            Button(
+                onClick = { onSet(WallpaperOutput.Target.BOTH) },
+                modifier = Modifier.weight(1f),
+            ) { Text(stringResource(R.string.editor_set_both)) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = onExport, modifier = Modifier.weight(1f)) {
+                Text(stringResource(R.string.editor_export), color = Color.White)
+            }
+            TextButton(onClick = onShare, modifier = Modifier.weight(1f)) {
+                Text(stringResource(R.string.editor_share), color = Color.White)
+            }
+            TextButton(
+                onClick = { onEdit(EditState()) },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(stringResource(R.string.editor_reset), color = Color.White)
+            }
+        }
+        status?.let {
+            Text(
+                text = stringResource(
+                    when (it) {
+                        "set" -> R.string.editor_status_set
+                        "exported" -> R.string.editor_status_exported
+                        else -> R.string.editor_status_failed
+                    },
+                ),
+                color = Color.White,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
     }
 }

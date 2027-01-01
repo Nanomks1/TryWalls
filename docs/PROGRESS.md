@@ -13,12 +13,17 @@
 2. **Default overlay + sorting** — home/lock/none, 4×5 and 5×6 grids,
    keep/maybe/reject buttons + optional gestures, undo, filters, resume.
    Acceptance: sort a real batch without losing place or decisions.
-   Implemented 2027-01-01, awaiting owner build/test. ← current
+   Implemented 2027-01-01, awaiting owner build/test.
 3. **Real overlay** — solid-color wizard, home+lock screenshots, chroma-key
    extraction with sensitivity slider. Acceptance: clean overlay from the
-   owner's screenshots, good enough to judge by.
+   owner's screenshots, good enough to judge by. Implemented 2027-01-01
+   (green/magenta/cyan key, soft-edge extraction, My home/My lock in the
+   overlay cycle), awaiting owner build/test.
 4. **Edit + static output** — crop/dim/blur per image, set home/lock/both,
    export edited copy, share. Acceptance: an edited wallpaper set for real.
+   Implemented 2027-01-01 (pinch/drag crop, dim/blur sliders, judgement
+   gestures off while editing, WallpaperManager set, MediaStore export,
+   FileProvider share), awaiting owner build/test. ← current
 5. **Live day/night** — four-image pair (home/lock × day/night), switches
    with system theme, forced dark/light text via WallpaperColors hints,
    text-color preview, day/night/both tag and filter.

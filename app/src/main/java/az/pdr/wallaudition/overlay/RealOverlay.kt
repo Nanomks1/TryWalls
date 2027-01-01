@@ -89,7 +89,14 @@ object RealOverlay {
             val kg = (keyColor shr 8) and 0xFF
             val kb = keyColor and 0xFF
             val soft = 40f
+            // The screenshot's status bar would double the real one in
+            // preview; clear the top strip entirely.
+            val statusStrip = (height * 0.04f).toInt() * width
             for (i in pixels.indices) {
+                if (i < statusStrip) {
+                    pixels[i] = 0
+                    continue
+                }
                 val pixel = pixels[i]
                 val dr = ((pixel shr 16) and 0xFF) - kr
                 val dg = ((pixel shr 8) and 0xFF) - kg

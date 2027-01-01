@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -33,6 +34,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -50,8 +52,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import android.app.Activity
 import az.pdr.wallaudition.R
 import az.pdr.wallaudition.library.LibraryRepository
 import az.pdr.wallaudition.library.Wallpaper
@@ -186,8 +193,8 @@ fun LibraryScreen() {
     ) {
         Text(
             text = stringResource(R.string.app_name),
-            style = MaterialTheme.typography.headlineMedium,
-            modifier = Modifier.padding(start = 20.dp, top = 16.dp),
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.padding(start = 16.dp, top = 12.dp),
         )
         when (current) {
             LibraryState.NoFolder -> CenteredMessage(
@@ -226,25 +233,13 @@ fun LibraryScreen() {
                         decidedCount,
                         wallpapers.size,
                     ),
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(start = 20.dp, top = 4.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 16.dp, top = 2.dp),
                 )
-                TextButton(
-                    onClick = { showDayNight = true },
-                    modifier = Modifier.padding(start = 12.dp),
-                ) {
-                    Text(stringResource(R.string.day_night_title))
-                }
-                TextButton(
-                    onClick = { showWizard = true },
-                    modifier = Modifier.padding(start = 12.dp),
-                ) {
-                    Text(stringResource(R.string.real_overlay_title))
-                }
                 val lastSeenIndex = wallpapers.indexOfFirst {
                     it.uri.toString() == store.lastSeenUri
                 }
-                // Resume at the first undecided at/after last seen.
                 val resumeIndex = if (lastSeenIndex < 0) {
                     -1
                 } else {
@@ -256,12 +251,45 @@ fun LibraryScreen() {
                             )
                         } ?: -1
                 }
-                if (resumeIndex >= 0 && decidedCount < wallpapers.size) {
-                    TextButton(
-                        onClick = { openIndex = resumeIndex },
-                        modifier = Modifier.padding(start = 12.dp),
-                    ) {
-                        Text(stringResource(R.string.library_resume))
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (resumeIndex >= 0 && decidedCount < wallpapers.size) {
+                        item {
+                            AssistChip(
+                                onClick = { openIndex = resumeIndex },
+                                label = {
+                                    Text(stringResource(R.string.library_resume))
+                                },
+                            )
+                        }
+                    }
+                    item {
+                        AssistChip(
+                            onClick = { showDayNight = true },
+                            label = {
+                                Text(stringResource(R.string.day_night_title))
+                            },
+                        )
+                    }
+                    item {
+                        AssistChip(
+                            onClick = { showWizard = true },
+                            label = {
+                                Text(stringResource(R.string.real_overlay_title))
+                            },
+                        )
+                    }
+                    item {
+                        AssistChip(
+                            onClick = { picker.launch(null) },
+                            label = {
+                                Text(
+                                    stringResource(R.string.library_change_folder),
+                                )
+                            },
+                        )
                     }
                 }
                 LazyRow(
@@ -324,8 +352,8 @@ fun LibraryScreen() {
                     }
                 }
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 110.dp),
-                    contentPadding = PaddingValues(12.dp),
+                    columns = GridCells.Adaptive(minSize = 92.dp),
+                    contentPadding = PaddingValues(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f),
@@ -336,7 +364,7 @@ fun LibraryScreen() {
                     ) { wallpaper ->
                         Box(
                             modifier = Modifier
-                                .aspectRatio(0.6f)
+                                .aspectRatio(0.55f)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(MaterialTheme.colorScheme.surface)
                                 .clickable {
@@ -364,14 +392,6 @@ fun LibraryScreen() {
                             }
                         }
                     }
-                }
-                TextButton(
-                    onClick = { picker.launch(null) },
-                    modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .padding(bottom = 8.dp),
-                ) {
-                    Text(stringResource(R.string.library_change_folder))
                 }
             }
         }
@@ -456,6 +476,22 @@ private fun SortingPager(
     var editing by remember { mutableStateOf(false) }
     var edit by remember { mutableStateOf(EditState()) }
     var outputStatus by remember { mutableStateOf<String?>(null) }
+
+    // Full-screen means full-screen: hide status/navigation bars while
+    // judging so the preview matches the real home/lock screen.
+    val view = LocalView.current
+    DisposableEffect(Unit) {
+        val window = (view.context as? Activity)?.window
+        val controller = window?.let {
+            WindowCompat.getInsetsController(it, view)
+        }
+        controller?.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
 
     LaunchedEffect(pagerState.currentPage) {
         store.lastSeenUri = wallpapers[pagerState.currentPage].uri.toString()
@@ -640,7 +676,7 @@ private fun SortingPager(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .safeDrawingPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
             val currentWallpaper = wallpapers[pagerState.currentPage]
             val currentDecision = decisions[currentWallpaper.uri.toString()]
@@ -716,36 +752,41 @@ private fun SortingPager(
                     onClick = { decide(Decision.KEEP) },
                 )
             }
-            TextButton(
-                onClick = {
-                    val currentTag = tags[currentWallpaper.uri.toString()]
-                    val nextTag = when (currentTag) {
-                        null -> DayNightTag.DAY
-                        DayNightTag.DAY -> DayNightTag.NIGHT
-                        DayNightTag.NIGHT -> DayNightTag.BOTH
-                        DayNightTag.BOTH -> null
-                    }
-                    onTag(currentWallpaper, nextTag)
-                },
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = stringResource(
-                        when (tags[currentWallpaper.uri.toString()]) {
-                            null -> R.string.tag_none
-                            DayNightTag.DAY -> R.string.tag_day
-                            DayNightTag.NIGHT -> R.string.tag_night
-                            DayNightTag.BOTH -> R.string.tag_both
-                        },
-                    ),
-                    color = Color.White,
-                )
-            }
-            if (canUndo) {
-                TextButton(onClick = { undo() }) {
+                TextButton(
+                    onClick = {
+                        val currentTag = tags[currentWallpaper.uri.toString()]
+                        val nextTag = when (currentTag) {
+                            null -> DayNightTag.DAY
+                            DayNightTag.DAY -> DayNightTag.NIGHT
+                            DayNightTag.NIGHT -> DayNightTag.BOTH
+                            DayNightTag.BOTH -> null
+                        }
+                        onTag(currentWallpaper, nextTag)
+                    },
+                ) {
                     Text(
-                        text = stringResource(R.string.sorting_undo),
+                        text = stringResource(
+                            when (tags[currentWallpaper.uri.toString()]) {
+                                null -> R.string.tag_none
+                                DayNightTag.DAY -> R.string.tag_day
+                                DayNightTag.NIGHT -> R.string.tag_night
+                                DayNightTag.BOTH -> R.string.tag_both
+                            },
+                        ),
                         color = Color.White,
                     )
+                }
+                if (canUndo) {
+                    TextButton(onClick = { undo() }) {
+                        Text(
+                            text = stringResource(R.string.sorting_undo),
+                            color = Color.White,
+                        )
+                    }
                 }
             }
         }

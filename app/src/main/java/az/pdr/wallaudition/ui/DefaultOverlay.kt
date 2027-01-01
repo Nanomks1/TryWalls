@@ -184,7 +184,7 @@ private fun RealOverlayImage(home: Boolean) {
         AsyncImage(
             model = file,
             contentDescription = null,
-            contentScale = ContentScale.Crop,
+            contentScale = ContentScale.FillBounds,
             modifier = Modifier.fillMaxSize(),
         )
     }

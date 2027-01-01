@@ -5,6 +5,8 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
+import az.pdr.wallaudition.analysis.ColorFamily
+import az.pdr.wallaudition.analysis.WallpaperAnalysis
 import az.pdr.wallaudition.editor.CropMath
 import az.pdr.wallaudition.editor.EditState
 import az.pdr.wallaudition.library.Wallpaper
@@ -98,11 +100,15 @@ class WallAuditionDatabase private constructor(
             """.trimIndent(),
         )
         createTagTables(db)
+        createAnalysisAndExclusionTables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             createTagTables(db)
+        }
+        if (oldVersion < 3) {
+            createAnalysisAndExclusionTables(db)
         }
     }
 
@@ -140,6 +146,41 @@ class WallAuditionDatabase private constructor(
             }
             db.insertWithOnConflict("tags", null, values, SQLiteDatabase.CONFLICT_IGNORE)
         }
+    }
+
+    private fun createAnalysisAndExclusionTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS excluded_subfolders (
+                root_uri TEXT NOT NULL,
+                subfolder_id TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                excluded INTEGER NOT NULL DEFAULT 1,
+                PRIMARY KEY (root_uri, subfolder_id)
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS wallpaper_analysis (
+                uri TEXT PRIMARY KEY,
+                size_bytes INTEGER NOT NULL,
+                last_modified INTEGER NOT NULL,
+                width INTEGER NOT NULL,
+                height INTEGER NOT NULL,
+                brightness REAL NOT NULL,
+                color_family TEXT NOT NULL,
+                top_brightness REAL NOT NULL,
+                top_std_dev REAL NOT NULL,
+                suggested_dim REAL NOT NULL,
+                d_hash INTEGER NOT NULL,
+                d_hash_variance REAL NOT NULL,
+                is_low_quality INTEGER NOT NULL,
+                analysis_version INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
     }
 
     fun upsertFolder(uri: Uri, displayName: String? = null) {
@@ -199,6 +240,168 @@ class WallAuditionDatabase private constructor(
             }
         }
         return list
+    }
+
+    fun loadFolders(): List<FolderRecord> {
+        val list = mutableListOf<FolderRecord>()
+        readableDatabase.rawQuery(
+            "SELECT uri, display_name, excluded, added_at FROM folders WHERE excluded = 0 ORDER BY added_at ASC",
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                list.add(
+                    FolderRecord(
+                        uri = Uri.parse(cursor.getString(0)),
+                        displayName = cursor.getString(1) ?: "",
+                        addedAt = cursor.getLong(3),
+                    ),
+                )
+            }
+        }
+        return list
+    }
+
+    fun removeFolder(folderUri: Uri) {
+        val key = folderUri.toString()
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("wallpapers", "folder_uri = ?", arrayOf(key))
+            db.delete("excluded_subfolders", "root_uri = ?", arrayOf(key))
+            db.delete("folders", "uri = ?", arrayOf(key))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun loadAllWallpapers(): List<Wallpaper> {
+        val list = mutableListOf<Wallpaper>()
+        readableDatabase.rawQuery(
+            """
+            SELECT w.uri, w.name, w.fingerprint, w.mime_type, w.size_bytes, w.last_modified
+            FROM wallpapers w
+            INNER JOIN folders f ON f.uri = w.folder_uri AND f.excluded = 0
+            ORDER BY LOWER(w.name) ASC
+            """.trimIndent(),
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                list.add(
+                    Wallpaper(
+                        uri = Uri.parse(cursor.getString(0)),
+                        name = cursor.getString(1),
+                        fingerprint = cursor.getString(2),
+                        mimeType = cursor.getString(3),
+                        sizeBytes = cursor.getLong(4),
+                        lastModified = cursor.getLong(5),
+                    ),
+                )
+            }
+        }
+        return list
+    }
+
+    fun loadExcludedSubfolderIds(rootUri: Uri): Set<String> {
+        val set = mutableSetOf<String>()
+        readableDatabase.rawQuery(
+            "SELECT subfolder_id FROM excluded_subfolders WHERE root_uri = ? AND excluded = 1",
+            arrayOf(rootUri.toString()),
+        ).use { cursor ->
+            while (cursor.moveToNext()) set.add(cursor.getString(0))
+        }
+        return set
+    }
+
+    fun setSubfolderExcluded(rootUri: Uri, subfolderId: String, displayName: String, excluded: Boolean) {
+        val values = ContentValues().apply {
+            put("root_uri", rootUri.toString())
+            put("subfolder_id", subfolderId)
+            put("display_name", displayName)
+            put("excluded", if (excluded) 1 else 0)
+        }
+        writableDatabase.insertWithOnConflict(
+            "excluded_subfolders",
+            null,
+            values,
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
+    fun loadAllAnalysis(minVersion: Int = WallpaperAnalysis.CURRENT_VERSION): Map<String, CachedAnalysis> {
+        val result = mutableMapOf<String, CachedAnalysis>()
+        readableDatabase.rawQuery(
+            """
+            SELECT uri, size_bytes, last_modified, width, height, brightness, color_family,
+                   top_brightness, top_std_dev, suggested_dim, d_hash, d_hash_variance,
+                   is_low_quality, analysis_version
+            FROM wallpaper_analysis
+            WHERE analysis_version >= ?
+            """.trimIndent(),
+            arrayOf(minVersion.toString()),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val uriStr = cursor.getString(0)
+                val color = runCatching { ColorFamily.valueOf(cursor.getString(6)) }
+                    .getOrDefault(ColorFamily.NEUTRAL)
+                result[uriStr] = CachedAnalysis(
+                    sizeBytes = cursor.getLong(1),
+                    lastModified = cursor.getLong(2),
+                    analysis = WallpaperAnalysis(
+                        uriString = uriStr,
+                        width = cursor.getInt(3),
+                        height = cursor.getInt(4),
+                        brightness = cursor.getFloat(5),
+                        colorFamily = color,
+                        topBrightness = cursor.getFloat(7),
+                        topStdDev = cursor.getFloat(8),
+                        suggestedDim = cursor.getFloat(9),
+                        dHash = cursor.getLong(10),
+                        dHashVariance = cursor.getFloat(11),
+                        isLowQuality = cursor.getInt(12) != 0,
+                        analysisVersion = cursor.getInt(13),
+                    ),
+                )
+            }
+        }
+        return result
+    }
+
+    fun saveAnalysisBatch(entries: List<Pair<Wallpaper, WallpaperAnalysis>>) {
+        if (entries.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for ((item, meta) in entries) {
+                val values = ContentValues().apply {
+                    put("uri", meta.uriString)
+                    put("size_bytes", item.sizeBytes)
+                    put("last_modified", item.lastModified)
+                    put("width", meta.width)
+                    put("height", meta.height)
+                    put("brightness", meta.brightness)
+                    put("color_family", meta.colorFamily.name)
+                    put("top_brightness", meta.topBrightness)
+                    put("top_std_dev", meta.topStdDev)
+                    put("suggested_dim", meta.suggestedDim)
+                    put("d_hash", meta.dHash)
+                    put("d_hash_variance", meta.dHashVariance)
+                    put("is_low_quality", if (meta.isLowQuality) 1 else 0)
+                    put("analysis_version", meta.analysisVersion)
+                    put("updated_at", now)
+                }
+                db.insertWithOnConflict(
+                    "wallpaper_analysis",
+                    null,
+                    values,
+                    SQLiteDatabase.CONFLICT_REPLACE,
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun replaceFolderWallpapers(folderUri: Uri, wallpapers: List<Wallpaper>) {
@@ -511,9 +714,21 @@ class WallAuditionDatabase private constructor(
         val lastModified: Long,
     )
 
+    data class FolderRecord(
+        val uri: Uri,
+        val displayName: String,
+        val addedAt: Long,
+    )
+
+    data class CachedAnalysis(
+        val sizeBytes: Long,
+        val lastModified: Long,
+        val analysis: WallpaperAnalysis,
+    )
+
     companion object {
         private const val DATABASE_NAME = "wallaudition.db"
-        private const val DATABASE_VERSION = 2
+        private const val DATABASE_VERSION = 3
 
         @Volatile
         private var instance: WallAuditionDatabase? = null

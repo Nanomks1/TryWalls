@@ -1,5 +1,6 @@
 package az.pdr.wallaudition.ui
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,11 +17,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
@@ -32,6 +35,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -54,9 +58,15 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import az.pdr.wallaudition.R
+import az.pdr.wallaudition.analysis.ImageAnalyzer
+import az.pdr.wallaudition.analysis.SmartFilterRules
+import az.pdr.wallaudition.analysis.SmartFilterState
+import az.pdr.wallaudition.analysis.WallpaperAnalysis
+import az.pdr.wallaudition.data.WallAuditionDatabase
 import az.pdr.wallaudition.editor.EditState
 import az.pdr.wallaudition.editor.EditStore
 import az.pdr.wallaudition.library.LibraryRepository
+import az.pdr.wallaudition.library.SubfolderInfo
 import az.pdr.wallaudition.library.Wallpaper
 import az.pdr.wallaudition.live.LivePermissions
 import az.pdr.wallaudition.live.LiveSessionController
@@ -112,6 +122,7 @@ fun LibraryScreen(
 ) {
     val context = LocalContext.current
     val repository = remember { LibraryRepository(context) }
+    val imageAnalyzer = remember { ImageAnalyzer(context) }
     val store = remember { DecisionStore(context) }
     val editStore = remember { EditStore(context) }
     val tagStore = remember { TagStore(context) }
@@ -125,17 +136,27 @@ fun LibraryScreen(
     var session by remember { mutableStateOf<ViewerSession?>(null) }
     var liveSetupSession by remember { mutableStateOf<ViewerSession?>(null) }
     var showSettings by remember { mutableStateOf(false) }
+    var showSummary by remember { mutableStateOf(false) }
+    var showSmartFilters by remember { mutableStateOf(false) }
+    var showSearch by remember { mutableStateOf(false) }
     var openAddTagInSettings by remember { mutableStateOf(false) }
 
     var filter by remember { mutableStateOf(LibraryFilter.ALL) }
     var selectedTagId by remember { mutableStateOf<String?>(null) }
+    var smartFilters by remember { mutableStateOf(SmartFilterState()) }
     var activeTarget by remember { mutableStateOf(appSettings.defaultTarget) }
     var canUndo by remember { mutableStateOf(false) }
     var onboarded by remember { mutableStateOf(store.onboarded) }
     var indexingProgress by remember { mutableStateOf<IndexingProgress?>(null) }
+    var analysisProgress by remember { mutableStateOf<IndexingProgress?>(null) }
     var scanJob by remember { mutableStateOf<Job?>(null) }
+    var nestedFolderWarning by remember { mutableStateOf(false) }
 
+    val folders = remember { mutableStateListOf<WallAuditionDatabase.FolderRecord>() }
+    val subfolders = remember { mutableStateListOf<SubfolderInfo>() }
+    val inaccessibleRoots = remember { mutableStateListOf<Uri>() }
     val resolvedFingerprints = remember { mutableStateMapOf<String, String>() }
+    val analysisMap = remember { mutableStateMapOf<String, WallpaperAnalysis>() }
     val sharedDecisions = remember { mutableStateMapOf<String, Decision>() }
     val targetDecisions = remember { mutableStateMapOf<String, Decision>() }
     val sharedEdits = remember { mutableStateMapOf<String, EditState>() }
@@ -230,18 +251,33 @@ fun LibraryScreen(
     }
 
     fun scan(useCacheFirst: Boolean = true) {
-        val folder = repository.savedFolder()
-        if (folder == null) {
+        val savedList = repository.savedFolders()
+        folders.clear()
+        folders.addAll(savedList)
+        if (savedList.isEmpty()) {
+            subfolders.clear()
+            inaccessibleRoots.clear()
+            analysisMap.clear()
+            indexingProgress = null
+            analysisProgress = null
             state = LibraryState.NoFolder
             return
         }
         scanJob?.cancel()
         indexingProgress = null
+        analysisProgress = null
         scanJob = scope.launch {
             if (useCacheFirst) {
-                val cached = runCatching { repository.loadCached(folder) }.getOrDefault(emptyList())
+                val cached = runCatching { repository.loadAllCached() }.getOrDefault(emptyList())
+                val cachedAnalysis = runCatching { imageAnalyzer.loadCachedAnalysis() }.getOrDefault(emptyMap())
                 if (cached.isNotEmpty()) {
-                    cached.forEach { if (it.hasFingerprint) resolvedFingerprints[it.uri.toString()] = it.fingerprint }
+                    cached.forEach { item ->
+                        if (item.hasFingerprint) resolvedFingerprints[item.uri.toString()] = item.fingerprint
+                        val a = cachedAnalysis[item.uri.toString()]
+                        if (a != null && a.sizeBytes == item.sizeBytes && a.lastModified == item.lastModified) {
+                            analysisMap[item.uri.toString()] = a.analysis
+                        }
+                    }
                     state = LibraryState.Ready(cached)
                 } else {
                     state = LibraryState.Scanning(0)
@@ -251,13 +287,31 @@ fun LibraryScreen(
                 state = LibraryState.Scanning(0)
             }
             hydrateStores(activeTarget)
-            val scanned = runCatching {
-                repository.scanMetadata(folder) { count ->
+            val result = runCatching {
+                repository.scanAllFolders { count ->
                     if (state is LibraryState.Scanning) state = LibraryState.Scanning(count)
                 }
-            }.getOrDefault(emptyList())
-            scanned.forEach {
-                if (it.hasFingerprint) resolvedFingerprints[it.uri.toString()] = it.fingerprint
+            }.getOrNull()
+            val scanned = result?.wallpapers.orEmpty()
+            subfolders.clear()
+            if (result != null) subfolders.addAll(result.subfolders)
+            inaccessibleRoots.clear()
+            if (result != null) inaccessibleRoots.addAll(result.inaccessibleRoots)
+
+            val freshAnalysis = runCatching { imageAnalyzer.loadCachedAnalysis() }.getOrDefault(emptyMap())
+            val liveUris = scanned.mapTo(HashSet()) { it.uri.toString() }
+            analysisMap.keys.toList().forEach { if (it !in liveUris) analysisMap.remove(it) }
+            scanned.forEach { item ->
+                if (item.hasFingerprint) resolvedFingerprints[item.uri.toString()] = item.fingerprint
+                val cachedMeta = freshAnalysis[item.uri.toString()]
+                if (cachedMeta != null &&
+                    cachedMeta.sizeBytes == item.sizeBytes &&
+                    cachedMeta.lastModified == item.lastModified
+                ) {
+                    analysisMap[item.uri.toString()] = cachedMeta.analysis
+                } else {
+                    analysisMap.remove(item.uri.toString())
+                }
             }
             state = if (scanned.isEmpty()) LibraryState.Empty else LibraryState.Ready(scanned)
         }
@@ -270,6 +324,7 @@ fun LibraryScreen(
         if (openSettingsRequest || openTagsRequest) {
             session = null
             liveSetupSession = null
+            showSummary = false
             openAddTagInSettings = openTagsRequest
             showSettings = true
             onDeepLinkConsumed()
@@ -304,10 +359,12 @@ fun LibraryScreen(
         }
     }
 
-    // Background fingerprinting pauses while viewer, settings, or live session is active.
+    // Background fingerprinting pauses while viewer, settings, summary, or live session is active.
     val readyState = state as? LibraryState.Ready
-    LaunchedEffect(readyState?.wallpapers, session == null, !showSettings, liveState.isActive) {
-        if (session != null || showSettings || liveState.isActive || readyState == null) return@LaunchedEffect
+    LaunchedEffect(readyState?.wallpapers, session == null, !showSettings, !showSummary, liveState.isActive) {
+        if (session != null || showSettings || showSummary || liveState.isActive || readyState == null) {
+            return@LaunchedEffect
+        }
         val pending = readyState.wallpapers.filter { keyOf(it).isEmpty() }
         if (pending.isEmpty()) {
             indexingProgress = null
@@ -323,18 +380,68 @@ fun LibraryScreen(
         indexingProgress = null
     }
 
+    // Background lightweight image analysis runs after fingerprinting settles and honors user toggle.
+    LaunchedEffect(
+        readyState?.wallpapers,
+        appSettings.autoAnalyzeInBackground,
+        session == null,
+        !showSettings,
+        !showSummary,
+        liveState.isActive,
+        indexingProgress == null,
+    ) {
+        if (
+            !appSettings.autoAnalyzeInBackground ||
+            session != null ||
+            showSettings ||
+            showSummary ||
+            liveState.isActive ||
+            indexingProgress != null ||
+            readyState == null
+        ) {
+            return@LaunchedEffect
+        }
+        val pending = readyState.wallpapers.filter { it.uri.toString() !in analysisMap }
+        if (pending.isEmpty()) {
+            analysisProgress = null
+            return@LaunchedEffect
+        }
+        val metrics = context.resources.displayMetrics
+        val total = readyState.wallpapers.size
+        val alreadyDone = total - pending.size
+        analysisProgress = IndexingProgress(done = alreadyDone, total = total)
+        imageAnalyzer.analyzePending(
+            pending = pending,
+            screenWidth = metrics.widthPixels,
+            screenHeight = metrics.heightPixels,
+        ) { batch, doneBatch, _ ->
+            analysisMap.putAll(batch)
+            analysisProgress = IndexingProgress(done = alreadyDone + doneBatch, total = total)
+        }
+        analysisProgress = null
+    }
+
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
     ) { uri ->
         if (uri != null) {
-            repository.saveFolder(uri)
-            scan(useCacheFirst = false)
+            if (repository.isNestedOrDuplicateFolder(uri)) {
+                nestedFolderWarning = true
+            } else {
+                nestedFolderWarning = false
+                repository.addFolder(uri)
+                scan(useCacheFirst = false)
+            }
         }
     }
 
     BackHandler(enabled = session != null) { session = null }
     BackHandler(enabled = liveSetupSession != null) { liveSetupSession = null }
+    BackHandler(enabled = showSummary && session == null) { showSummary = false }
     BackHandler(enabled = showSettings) { showSettings = false; openAddTagInSettings = false }
+    BackHandler(enabled = showSearch && !showSettings && !showSummary && session == null) {
+        showSearch = false
+    }
 
     if (!onboarded) {
         OnboardingScreen(onDone = {
@@ -347,9 +454,24 @@ fun LibraryScreen(
     if (showSettings) {
         SettingsScreen(
             settings = appSettings,
+            folders = folders.toList(),
+            inaccessibleRoots = inaccessibleRoots.toList(),
+            subfolders = subfolders.toList(),
+            nestedFolderWarning = nestedFolderWarning,
             tags = tags.toList(),
             wallpaperTags = wallpaperTags.toMap(),
             openAddTagImmediately = openAddTagInSettings,
+            onDismissNestedWarning = { nestedFolderWarning = false },
+            onAddFolder = { picker.launch(null) },
+            onRemoveFolder = { uri ->
+                repository.removeFolder(uri)
+                nestedFolderWarning = false
+                scan(useCacheFirst = false)
+            },
+            onToggleSubfolderExcluded = { sub, excluded ->
+                repository.setSubfolderExcluded(sub.rootUri, sub.subfolderId, sub.displayName, excluded)
+                scan(useCacheFirst = false)
+            },
             onUpdateSettings = { transform -> settingsStore.update(transform) },
             onResetBarPosition = { settingsStore.resetBarPosition() },
             onResetDefaults = { settingsStore.resetToDefaults() },
@@ -365,6 +487,35 @@ fun LibraryScreen(
         return
     }
 
+    if (showSummary && session == null) {
+        val currentWallpapers = (state as? LibraryState.Ready)?.wallpapers.orEmpty()
+        SummaryDuplicatesScreen(
+            wallpapers = currentWallpapers,
+            keyOf = ::keyOf,
+            decisionOf = { item ->
+                TargetRules.resolveDecision(
+                    fingerprint = keyOf(item),
+                    target = activeTarget,
+                    targetDecisions = targetDecisions,
+                    sharedDecisions = sharedDecisions,
+                ).decision
+            },
+            analysisMap = analysisMap.toMap(),
+            sensitivity = appSettings.similaritySensitivity,
+            onOpenGroupInViewer = { groupItems, idx ->
+                session = ViewerSession(
+                    items = groupItems,
+                    startIndex = idx,
+                    filter = LibraryFilter.ALL,
+                    tagId = null,
+                    target = activeTarget,
+                )
+            },
+            onClose = { showSummary = false },
+        )
+        return
+    }
+
     val pendingLiveSetup = liveSetupSession
     if (pendingLiveSetup != null) {
         val tagLabel = pendingLiveSetup.tagId?.let { id ->
@@ -375,6 +526,15 @@ fun LibraryScreen(
             if (tagLabel != null) {
                 append(" · ")
                 append(tagLabel)
+            }
+            if (smartFilters.activeFacetCount > 0) {
+                append(" · ")
+                append(stringResource(R.string.smart_filters_button_count, smartFilters.activeFacetCount))
+            }
+            if (smartFilters.searchQuery.isNotBlank()) {
+                append(" · \"")
+                append(smartFilters.searchQuery.trim())
+                append('"')
             }
         }
         LiveSessionSetupScreen(
@@ -462,6 +622,7 @@ fun LibraryScreen(
             targetEdits = targetEdits,
             tags = tags.toList(),
             wallpaperTags = wallpaperTags,
+            analysisMap = analysisMap,
             overlayMode = appSettings.defaultOverlayMode,
             gridColumns = appSettings.defaultGridColumns,
             canUndo = canUndo,
@@ -634,15 +795,30 @@ fun LibraryScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    indexingProgress?.let { progress ->
+                    if (indexingProgress != null) {
                         Text(
-                            text = stringResource(R.string.library_indexing_progress, progress.done, progress.total),
+                            text = stringResource(
+                                R.string.library_indexing_progress,
+                                indexingProgress!!.done,
+                                indexingProgress!!.total,
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    } else if (analysisProgress != null) {
+                        Text(
+                            text = stringResource(
+                                R.string.analysis_progress_label,
+                                analysisProgress!!.done,
+                                analysisProgress!!.total,
+                            ),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
                     }
                 }
-                indexingProgress?.let { progress ->
+                val barProgress = indexingProgress ?: analysisProgress
+                barProgress?.let { progress ->
                     val fraction = if (progress.total > 0) (progress.done.toFloat() / progress.total.toFloat()).coerceIn(0f, 1f) else 0f
                     LinearProgressIndicator(
                         progress = { fraction },
@@ -658,14 +834,29 @@ fun LibraryScreen(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
 
-                val visible = TagRules.filterByDecisionAndTag(
+                val visible = SmartFilterRules.filter(
                     items = wallpapers,
                     filter = filter,
                     selectedTagId = selectedTagId,
+                    smart = smartFilters,
+                    nameOf = { it.name },
                     keyOf = ::keyOf,
                     decisionOf = { resolvedOf(it).decision },
                     tagsOf = { key -> wallpaperTags[key].orEmpty() },
+                    analysisOf = { item -> analysisMap[item.uri.toString()] },
                 )
+
+                if (showSmartFilters) {
+                    SmartFiltersDialog(
+                        state = smartFilters,
+                        matchCount = visible.size,
+                        analyzedCount = analysisMap.size.coerceAtMost(wallpapers.size),
+                        totalCount = wallpapers.size,
+                        onChange = { smartFilters = it },
+                        onClear = { smartFilters = smartFilters.cleared() },
+                        onDismiss = { showSmartFilters = false },
+                    )
+                }
 
                 if (liveState.endedNoticePending) {
                     Card(
@@ -723,7 +914,12 @@ fun LibraryScreen(
                         item {
                             AssistChip(
                                 onClick = {
-                                    val liveStart = if (filter == LibraryFilter.ALL && selectedTagId == null && resumeIndex >= 0) {
+                                    val liveStart = if (
+                                        filter == LibraryFilter.ALL &&
+                                        selectedTagId == null &&
+                                        !smartFilters.hasAnyActive &&
+                                        resumeIndex >= 0
+                                    ) {
                                         resumeIndex
                                     } else {
                                         0
@@ -763,13 +959,89 @@ fun LibraryScreen(
                         }
                     }
                     item {
-                        AssistChip(
-                            onClick = { picker.launch(null) },
-                            label = { Text(stringResource(R.string.library_change_folder)) },
+                        FilterChip(
+                            selected = smartFilters.activeFacetCount > 0,
+                            onClick = { showSmartFilters = true },
+                            label = {
+                                Text(
+                                    if (smartFilters.activeFacetCount > 0) {
+                                        stringResource(R.string.smart_filters_button_count, smartFilters.activeFacetCount)
+                                    } else {
+                                        stringResource(R.string.smart_filters_button)
+                                    },
+                                )
+                            },
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
-                                .testTag("change_folder_chip"),
+                                .testTag("smart_filters_button"),
                         )
+                    }
+                    item {
+                        FilterChip(
+                            selected = showSearch || smartFilters.searchQuery.isNotBlank(),
+                            onClick = { showSearch = !showSearch },
+                            label = { Text(stringResource(R.string.search_action)) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("search_toggle_button"),
+                        )
+                    }
+                    item {
+                        AssistChip(
+                            onClick = { showSummary = true },
+                            label = { Text(stringResource(R.string.summary_button)) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("summary_button"),
+                        )
+                    }
+                }
+                if (showSearch || smartFilters.searchQuery.isNotBlank()) {
+                    OutlinedTextField(
+                        value = smartFilters.searchQuery,
+                        onValueChange = { q -> smartFilters = smartFilters.copy(searchQuery = q) },
+                        singleLine = true,
+                        placeholder = { Text(stringResource(R.string.search_hint)) },
+                        trailingIcon = {
+                            if (smartFilters.searchQuery.isNotEmpty()) {
+                                TextButton(
+                                    onClick = { smartFilters = smartFilters.copy(searchQuery = "") },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text(stringResource(R.string.smart_filters_clear))
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .testTag("search_input_field"),
+                    )
+                }
+                if (smartFilters.hasAnyActive) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.smart_filters_active_bar, visible.size),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        TextButton(
+                            onClick = {
+                                smartFilters = smartFilters.cleared()
+                                showSearch = false
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("active_filters_clear_button"),
+                        ) {
+                            Text(stringResource(R.string.smart_filters_clear))
+                        }
                     }
                 }
                 // Decision filter row
@@ -874,6 +1146,17 @@ fun LibraryScreen(
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize(),
                                 )
+                                val itemAnalysis = analysisMap[wallpaper.uri.toString()]
+                                if (itemAnalysis != null && (itemAnalysis.isLowQuality || itemAnalysis.needsTopDim)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(6.dp)
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.tertiary),
+                                    )
+                                }
                                 resolved.decision?.let { dec ->
                                     val label = stringResource(dec.labelRes()) +
                                         if (resolved.isInherited) " ·" else ""

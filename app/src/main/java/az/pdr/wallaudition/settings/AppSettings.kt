@@ -1,6 +1,7 @@
 package az.pdr.wallaudition.settings
 
 import android.content.Context
+import az.pdr.wallaudition.analysis.SimilaritySensitivity
 import az.pdr.wallaudition.live.ColorUpdateMode
 import az.pdr.wallaudition.live.FloatingBarSettings
 import az.pdr.wallaudition.live.FloatingBarSize
@@ -25,6 +26,8 @@ data class AppSettings(
     val bar: FloatingBarSettings = FloatingBarSettings(),
     val defaultOverlayMode: OverlayMode = OverlayMode.HOME,
     val defaultGridColumns: Int = 4,
+    val similaritySensitivity: SimilaritySensitivity = SimilaritySensitivity.BALANCED,
+    val autoAnalyzeInBackground: Boolean = true,
 )
 
 /**
@@ -87,6 +90,9 @@ class AppSettingsStore private constructor(context: Context) {
         val overlayMode = runCatching {
             OverlayMode.valueOf(prefs.getString(KEY_OVERLAY_MODE, null) ?: "")
         }.getOrDefault(OverlayMode.HOME)
+        val sensitivity = runCatching {
+            SimilaritySensitivity.valueOf(prefs.getString(KEY_SIMILARITY_SENSITIVITY, null) ?: "")
+        }.getOrDefault(SimilaritySensitivity.BALANCED)
 
         return AppSettings(
             defaultTarget = defaultTarget,
@@ -109,6 +115,8 @@ class AppSettingsStore private constructor(context: Context) {
             ).clamped(),
             defaultOverlayMode = overlayMode,
             defaultGridColumns = if (prefs.getInt(KEY_GRID_COLUMNS, 4) == 5) 5 else 4,
+            similaritySensitivity = sensitivity,
+            autoAnalyzeInBackground = prefs.getBoolean(KEY_AUTO_ANALYZE, true),
         )
     }
 
@@ -164,6 +172,8 @@ class AppSettingsStore private constructor(context: Context) {
             .putBoolean(KEY_BAR_LAST_COLLAPSED, s.bar.lastCollapsed)
             .putString(KEY_OVERLAY_MODE, s.defaultOverlayMode.name)
             .putInt(KEY_GRID_COLUMNS, s.defaultGridColumns)
+            .putString(KEY_SIMILARITY_SENSITIVITY, s.similaritySensitivity.name)
+            .putBoolean(KEY_AUTO_ANALYZE, s.autoAnalyzeInBackground)
             .apply()
     }
 
@@ -186,6 +196,8 @@ class AppSettingsStore private constructor(context: Context) {
         private const val KEY_BAR_LAST_COLLAPSED = "bar_last_collapsed"
         private const val KEY_OVERLAY_MODE = "overlay_mode"
         private const val KEY_GRID_COLUMNS = "grid_columns"
+        private const val KEY_SIMILARITY_SENSITIVITY = "similarity_sensitivity"
+        private const val KEY_AUTO_ANALYZE = "auto_analyze_bg"
 
         @Volatile
         private var instance: AppSettingsStore? = null

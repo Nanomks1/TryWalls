@@ -1,5 +1,6 @@
 package az.pdr.wallaudition.ui
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -40,6 +41,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import az.pdr.wallaudition.R
+import az.pdr.wallaudition.analysis.SimilaritySensitivity
+import az.pdr.wallaudition.data.WallAuditionDatabase
+import az.pdr.wallaudition.library.SubfolderInfo
 import az.pdr.wallaudition.live.ColorUpdateMode
 import az.pdr.wallaudition.live.FloatingBarSettings
 import az.pdr.wallaudition.live.FloatingBarSize
@@ -60,9 +64,17 @@ import kotlin.math.roundToInt
 @Composable
 internal fun SettingsScreen(
     settings: AppSettings,
+    folders: List<WallAuditionDatabase.FolderRecord>,
+    inaccessibleRoots: List<Uri>,
+    subfolders: List<SubfolderInfo>,
+    nestedFolderWarning: Boolean,
     tags: List<WallpaperTag>,
     wallpaperTags: Map<String, Set<String>>,
     openAddTagImmediately: Boolean = false,
+    onDismissNestedWarning: () -> Unit,
+    onAddFolder: () -> Unit,
+    onRemoveFolder: (Uri) -> Unit,
+    onToggleSubfolderExcluded: (SubfolderInfo, Boolean) -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onResetBarPosition: () -> Unit,
     onResetDefaults: () -> Unit,
@@ -180,6 +192,56 @@ internal fun SettingsScreen(
             ) {
                 Text(stringResource(R.string.library_back))
             }
+        }
+
+        // 0. Folders & subfolder exclusions
+        FolderManagerCard(
+            folders = folders,
+            inaccessibleRoots = inaccessibleRoots,
+            subfolders = subfolders,
+            nestedWarningVisible = nestedFolderWarning,
+            onDismissNestedWarning = onDismissNestedWarning,
+            onAddFolder = onAddFolder,
+            onRemoveFolder = onRemoveFolder,
+            onToggleSubfolderExcluded = onToggleSubfolderExcluded,
+        )
+
+        // 0.5 Analysis & Duplicates
+        SettingsSectionCard(title = stringResource(R.string.settings_section_analysis)) {
+            Text(
+                text = stringResource(R.string.settings_similarity_label),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                SimilaritySensitivity.entries.forEachIndexed { idx, sens ->
+                    SegmentedButton(
+                        selected = settings.similaritySensitivity == sens,
+                        onClick = { onUpdateSettings { it.copy(similaritySensitivity = sens) } },
+                        shape = SegmentedButtonDefaults.itemShape(idx, SimilaritySensitivity.entries.size),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(
+                            text = stringResource(
+                                when (sens) {
+                                    SimilaritySensitivity.STRICT -> R.string.similarity_strict
+                                    SimilaritySensitivity.BALANCED -> R.string.similarity_balanced
+                                    SimilaritySensitivity.FLEXIBLE -> R.string.similarity_flexible
+                                },
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            SettingsSwitchRow(
+                title = stringResource(R.string.settings_auto_analyze),
+                checked = settings.autoAnalyzeInBackground,
+                onCheckedChange = { checked ->
+                    onUpdateSettings { it.copy(autoAnalyzeInBackground = checked) }
+                },
+                testTag = "settings_auto_analyze_switch",
+            )
         }
 
         // 1. Slideshow

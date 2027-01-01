@@ -55,6 +55,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import az.pdr.wallaudition.R
+import az.pdr.wallaudition.analysis.WallpaperAnalysis
 import az.pdr.wallaudition.editor.CropMath
 import az.pdr.wallaudition.editor.EditState
 import az.pdr.wallaudition.editor.SoftwareBlur
@@ -88,6 +89,7 @@ internal fun SortingPagerScreen(
     targetEdits: Map<String, EditState>,
     tags: List<WallpaperTag>,
     wallpaperTags: Map<String, Set<String>>,
+    analysisMap: Map<String, WallpaperAnalysis> = emptyMap(),
     overlayMode: OverlayMode,
     gridColumns: Int,
     canUndo: Boolean,
@@ -459,6 +461,54 @@ internal fun SortingPagerScreen(
                         .background(palette.overlayScrim)
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                 )
+                val currentAnalysis = analysisMap[currentWallpaper.uri.toString()]
+                val showLowQuality = currentAnalysis?.isLowQuality == true
+                val showTopBright = currentAnalysis?.needsTopDim == true
+                val canApplyDim = currentAnalysis != null &&
+                    currentAnalysis.needsTopDim &&
+                    resolvedEdit.edit.dim < currentAnalysis.suggestedDim - 0.01f
+                if (currentAnalysis != null && (showLowQuality || showTopBright)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .padding(top = 6.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.overlayScrim)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        val hintText = buildString {
+                            if (showLowQuality) append(stringResource(R.string.viewer_low_quality_hint))
+                            if (showLowQuality && showTopBright) append(" · ")
+                            if (showTopBright) append(stringResource(R.string.viewer_top_bright_hint))
+                        }
+                        Text(
+                            text = hintText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.onOverlay,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (canApplyDim) {
+                            val pct = (currentAnalysis.suggestedDim * 100f).toInt()
+                            TextButton(
+                                onClick = {
+                                    updateEditDebounced(
+                                        currentWallpaper,
+                                        resolvedEdit.edit.copy(dim = currentAnalysis.suggestedDim),
+                                    )
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("viewer_apply_dim_button"),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.viewer_apply_dim, pct),
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                    }
+                }
                 if (editing) {
                     EditPanel(
                         edit = resolvedEdit.edit,

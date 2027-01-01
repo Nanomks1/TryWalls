@@ -267,11 +267,7 @@ class LiveSessionController private constructor(context: Context) {
         if (_state.value.items.isNotEmpty() || hydrationStarted) return
         hydrationStarted = true
         scope.launch {
-            val folder = repository.savedFolder() ?: run {
-                hydrationStarted = false
-                return@launch
-            }
-            val cached = runCatching { repository.loadCached(folder) }.getOrDefault(emptyList())
+            val cached = runCatching { repository.loadAllCached() }.getOrDefault(emptyList())
             if (cached.isEmpty()) {
                 hydrationStarted = false
                 return@launch

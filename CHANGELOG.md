@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### Phase 4 — Large-Library Intelligence (Smart Filters, Duplicates, Contrast & Multi-Folder)
+- Upgraded SQLite schema to **v3** (`excluded_subfolders`, `wallpaper_analysis`)
+  plus `AppSettings` options for visual similarity sensitivity (`STRICT` / `BALANCED`
+  / `FLEXIBLE`) and background analysis toggle.
+- Added lightweight 2-worker background **`ImageAnalyzer`** (`<= 64px` single-pass
+  decode with EXIF rotation applied before metrics and `dHash`) extracting brightness,
+  color family, orientation, top-strip contrast risk, suggested non-destructive dim,
+  and resolution/crop quality warnings; pauses automatically while the viewer,
+  settings, summary, or live session is active.
+- Added **multi-folder SAF management & subfolder exclusions** (`LibraryRepository`
+  + `FolderManagerCard`): multiple root folders (auto-migrating legacy single
+  folder), nested-folder overlap warning, inaccessible-root handling, image counts
+  per subfolder, and automatic exclusion for `_WallAudition_` archive folders.
+- Added **Smart Filters dialog + collapsible filename search + active filter bar**
+  combining `Decision × Tag × Smart Facets × Search`, plus calm low-quality /
+  bright-top indicators on thumbnails and an optional one-tap `Apply dim` button
+  inside the viewer (hidden once applied).
+- Added read-only **`SummaryDuplicatesScreen`**: decision overview counts,
+  union-deduplicated potential MB savings (`REJECT ∪ redundant duplicates`), and
+  disjoint Exact then Visually Similar duplicate groups (triple `dHash` guard
+  protecting flat AMOLED images, mismatched aspect ratios, and Day/Night pairs)
+  with a `Best` badge on the highest-resolution copy.
+- Added JVM unit tests covering `ImageMetrics`, `PerceptualHash`,
+  `DuplicateFinder`, `SmartFilterRules`, and `LibrarySummaryCalculator`, plus
+  matching EN/AR strings.
+
 ### Phase 3 — Live Edits, Screen Targets, Slideshow, Mood Tags & Settings
 - Upgraded SQLite schema to **v2** (`tags`, `wallpaper_tags` with preset seeding
   for 6 localized mood tags: Calm, Dark / AMOLED, Nature, Geometric, Day, Night)

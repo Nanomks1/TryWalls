@@ -27,123 +27,230 @@ data class Wallpaper(
     val decisionKey: String get() = fingerprint.ifEmpty { "" }
 }
 
+data class SubfolderInfo(
+    val rootUri: Uri,
+    val subfolderId: String,
+    val displayName: String,
+    val imageCount: Int,
+    val excluded: Boolean,
+)
+
+data class FolderScanResult(
+    val wallpapers: List<Wallpaper>,
+    val subfolders: List<SubfolderInfo>,
+    val inaccessibleRoots: List<Uri>,
+)
+
 /**
- * Fast two-stage SAF library loader:
- * 1) scanMetadata() walks the folder cursor only (never opens image streams)
- *    so even 1,143+ photos appear quickly with live progress counts.
- * 2) computePendingFingerprints() hashes only uncached/changed files in a
- *    bounded parallel batch in the background, flushing to SQLite in chunks.
- * ensureFingerprint() computes a single image hash immediately if the user
- * interacts with it before background hashing reaches it.
+ * Fast two-stage multi-folder SAF library loader:
+ * - Supports multiple root folders (migrating legacy single folder automatically).
+ * - Detects nested folder overlap so duplicate tree roots warn the user.
+ * - Discovers subfolders with image counts and honors exclusions (auto-excluding
+ *   future _WallAudition_ archive subfolders by default).
+ * - Gracefully handles externally moved/deleted folders without crashing or
+ *   losing saved decisions/edits/tags.
  */
 class LibraryRepository(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences("library", Context.MODE_PRIVATE)
     private val db = WallAuditionDatabase.getInstance(appContext)
 
-    fun savedFolder(): Uri? =
-        prefs.getString(KEY_FOLDER, null)?.let(Uri::parse)
+    /** Legacy compatibility accessor returning the first active folder, if any. */
+    fun savedFolder(): Uri? = savedFolders().firstOrNull()?.uri
 
-    fun saveFolder(uri: Uri) {
+    fun savedFolders(): List<WallAuditionDatabase.FolderRecord> {
+        migrateLegacyFolderIfNeeded()
+        return db.loadFolders()
+    }
+
+    /** Returns true if [candidate] is already the same as or nested inside an added root. */
+    fun isNestedOrDuplicateFolder(candidate: Uri): Boolean {
+        val candidateId = runCatching { DocumentsContract.getTreeDocumentId(candidate) }.getOrNull() ?: return false
+        return savedFolders().any { existing ->
+            val existingId = runCatching { DocumentsContract.getTreeDocumentId(existing.uri) }.getOrNull()
+                ?: return@any false
+            existing.uri == candidate ||
+                (existing.uri.authority == candidate.authority &&
+                    (candidateId == existingId || candidateId.startsWith("$existingId/")))
+        }
+    }
+
+    fun addFolder(uri: Uri) {
         runCatching {
             appContext.contentResolver.takePersistableUriPermission(
                 uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION,
             )
         }
+        val displayName = friendlyFolderName(uri)
         prefs.edit().putString(KEY_FOLDER, uri.toString()).apply()
-        db.upsertFolder(uri)
+        db.upsertFolder(uri, displayName)
+    }
+
+    fun saveFolder(uri: Uri) = addFolder(uri)
+
+    fun removeFolder(uri: Uri) {
+        db.removeFolder(uri)
+        val remaining = db.loadFolders().firstOrNull()?.uri
+        prefs.edit().apply {
+            if (remaining == null) remove(KEY_FOLDER) else putString(KEY_FOLDER, remaining.toString())
+        }.apply()
+    }
+
+    fun setSubfolderExcluded(rootUri: Uri, subfolderId: String, displayName: String, excluded: Boolean) {
+        db.setSubfolderExcluded(rootUri, subfolderId, displayName, excluded)
     }
 
     suspend fun loadCached(folder: Uri): List<Wallpaper> = withContext(Dispatchers.IO) {
         db.loadWallpapers(folder)
     }
 
-    suspend fun scanMetadata(
-        folder: Uri,
+    suspend fun loadAllCached(): List<Wallpaper> = withContext(Dispatchers.IO) {
+        migrateLegacyFolderIfNeeded()
+        db.loadAllWallpapers()
+    }
+
+    suspend fun scanAllFolders(
         onCountUpdate: (Int) -> Unit = {},
-    ): List<Wallpaper> = withContext(Dispatchers.IO) {
-        val cached = db.loadCachedFingerprints(folder)
-        val rootId = DocumentsContract.getTreeDocumentId(folder)
-        val found = mutableListOf<Wallpaper>()
-        val stack = ArrayDeque<String>()
-        val visited = mutableSetOf<String>()
-        stack.add(rootId)
+    ): FolderScanResult = withContext(Dispatchers.IO) {
+        val roots = savedFolders()
+        val allFound = mutableListOf<Wallpaper>()
+        val allSubfolders = mutableListOf<SubfolderInfo>()
+        val inaccessible = mutableListOf<Uri>()
+        val seenKeys = HashSet<String>()
+        var reportedCount = 0
 
-        val projection = arrayOf(
-            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_MIME_TYPE,
-            DocumentsContract.Document.COLUMN_SIZE,
-            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
-        )
+        for (record in roots) {
+            val folder = record.uri
+            val cached = db.loadCachedFingerprints(folder)
+            val excludedIds = db.loadExcludedSubfolderIds(folder)
+            val rootId = runCatching { DocumentsContract.getTreeDocumentId(folder) }.getOrNull()
+            if (rootId == null) {
+                inaccessible.add(folder)
+                continue
+            }
 
-        var lastReported = 0
-        while (stack.isNotEmpty()) {
-            val parentId = stack.removeLast()
-            if (!visited.add(parentId)) continue
-            val childrenUri =
-                DocumentsContract.buildChildDocumentsUriUsingTree(folder, parentId)
-            appContext.contentResolver.query(
-                childrenUri,
-                projection,
-                null,
-                null,
-                null,
-            )?.use { cursor ->
-                while (cursor.moveToNext()) {
-                    val id = cursor.getString(0) ?: continue
-                    val name = cursor.getString(1) ?: id
-                    val mime = cursor.getString(2) ?: continue
-                    when {
-                        mime == DocumentsContract.Document.MIME_TYPE_DIR -> stack.add(id)
-                        mime.startsWith("image/") && mime != "image/svg+xml" -> {
-                            val sizeBytes = if (cursor.isNull(3)) 0L else cursor.getLong(3)
-                            val lastModified = if (cursor.isNull(4)) 0L else cursor.getLong(4)
-                            val uri = DocumentsContract.buildDocumentUriUsingTree(folder, id)
-                            val cachedMeta = cached[uri.toString()]
-                            val reusedFingerprint = if (
-                                cachedMeta != null &&
-                                cachedMeta.fingerprint.isNotEmpty() &&
-                                cachedMeta.sizeBytes == sizeBytes &&
-                                cachedMeta.lastModified == lastModified &&
-                                sizeBytes > 0L
-                            ) {
-                                cachedMeta.fingerprint
-                            } else {
-                                ""
-                            }
-                            found.add(
-                                Wallpaper(
-                                    uri = uri,
-                                    name = name,
-                                    fingerprint = reusedFingerprint,
-                                    mimeType = mime,
-                                    sizeBytes = sizeBytes,
-                                    lastModified = lastModified,
-                                ),
-                            )
-                            if (found.size - lastReported >= 25) {
-                                lastReported = found.size
-                                val countSnapshot = found.size
-                                withContext(Dispatchers.Main) {
-                                    onCountUpdate(countSnapshot)
+            val folderItems = mutableListOf<Wallpaper>()
+            val discoveredDirs = linkedMapOf<String, String>()
+            val dirImageCounts = mutableMapOf<String, Int>()
+            val stack = ArrayDeque<Pair<String, String?>>()
+            val visited = mutableSetOf<String>()
+            stack.add(rootId to null)
+
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+            )
+
+            val rootSeenKeys = HashSet<String>()
+            val rootReadable = runCatching {
+                var queriedAny = false
+                while (stack.isNotEmpty()) {
+                    val (parentId, topSubfolderId) = stack.removeLast()
+                    if (!visited.add(parentId)) continue
+                    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(folder, parentId)
+                    appContext.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                        queriedAny = true
+                        while (cursor.moveToNext()) {
+                            val id = cursor.getString(0) ?: continue
+                            val name = cursor.getString(1) ?: id
+                            val mime = cursor.getString(2) ?: continue
+                            when {
+                                mime == DocumentsContract.Document.MIME_TYPE_DIR -> {
+                                    val subKey = topSubfolderId ?: id
+                                    val isDirectChild = (topSubfolderId == null)
+                                    val autoExclude = name.startsWith(ARCHIVE_PREFIX)
+                                    if (isDirectChild) {
+                                        discoveredDirs[id] = name
+                                        if (autoExclude && id !in excludedIds) {
+                                            db.setSubfolderExcluded(folder, id, name, true)
+                                        }
+                                    }
+                                    stack.add(id to subKey)
+                                }
+                                mime.startsWith("image/") && mime != "image/svg+xml" -> {
+                                    if (topSubfolderId != null) {
+                                        dirImageCounts[topSubfolderId] = (dirImageCounts[topSubfolderId] ?: 0) + 1
+                                        val dirName = discoveredDirs[topSubfolderId].orEmpty()
+                                        if (topSubfolderId in excludedIds || dirName.startsWith(ARCHIVE_PREFIX)) {
+                                            continue
+                                        }
+                                    }
+                                    val sizeBytes = if (cursor.isNull(3)) 0L else cursor.getLong(3)
+                                    val lastModified = if (cursor.isNull(4)) 0L else cursor.getLong(4)
+                                    val uri = DocumentsContract.buildDocumentUriUsingTree(folder, id)
+                                    // Deduplicate overlapping trees across DIFFERENT roots only, so
+                                    // same-folder duplicates remain visible for DuplicateFinder.
+                                    val dedupeKey = "${name.lowercase()}|$sizeBytes|$lastModified"
+                                    if (roots.size > 1 && dedupeKey in seenKeys) continue
+                                    rootSeenKeys.add(dedupeKey)
+
+                                    val cachedMeta = cached[uri.toString()]
+                                    val reusedFingerprint = if (
+                                        cachedMeta != null &&
+                                        cachedMeta.fingerprint.isNotEmpty() &&
+                                        cachedMeta.sizeBytes == sizeBytes &&
+                                        cachedMeta.lastModified == lastModified &&
+                                        sizeBytes > 0L
+                                    ) {
+                                        cachedMeta.fingerprint
+                                    } else {
+                                        ""
+                                    }
+                                    val item = Wallpaper(
+                                        uri = uri,
+                                        name = name,
+                                        fingerprint = reusedFingerprint,
+                                        mimeType = mime,
+                                        sizeBytes = sizeBytes,
+                                        lastModified = lastModified,
+                                    )
+                                    folderItems.add(item)
+                                    allFound.add(item)
+                                    if (allFound.size - reportedCount >= 25) {
+                                        reportedCount = allFound.size
+                                        val snap = allFound.size
+                                        withContext(Dispatchers.Main) { onCountUpdate(snap) }
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                queriedAny
+            }.getOrDefault(false)
+            seenKeys.addAll(rootSeenKeys)
+
+            if (!rootReadable) {
+                inaccessible.add(folder)
+                continue
             }
-        }
-        val finalCount = found.size
-        withContext(Dispatchers.Main) {
-            onCountUpdate(finalCount)
+
+            discoveredDirs.forEach { (subId, subName) ->
+                allSubfolders.add(
+                    SubfolderInfo(
+                        rootUri = folder,
+                        subfolderId = subId,
+                        displayName = subName,
+                        imageCount = dirImageCounts[subId] ?: 0,
+                        excluded = subId in excludedIds || subName.startsWith(ARCHIVE_PREFIX),
+                    ),
+                )
+            }
+            db.replaceFolderWallpapers(folder, folderItems.sortedBy { it.name.lowercase() })
         }
 
-        val sorted = found.sortedBy { it.name.lowercase() }
-        db.upsertFolder(folder)
-        db.replaceFolderWallpapers(folder, sorted)
-        sorted
+        val finalCount = allFound.size
+        withContext(Dispatchers.Main) { onCountUpdate(finalCount) }
+
+        FolderScanResult(
+            wallpapers = allFound.sortedBy { it.name.lowercase() },
+            subfolders = allSubfolders.sortedBy { it.displayName.lowercase() },
+            inaccessibleRoots = inaccessible,
+        )
     }
 
     suspend fun ensureFingerprint(wallpaper: Wallpaper): String = withContext(Dispatchers.IO) {
@@ -193,6 +300,21 @@ class LibraryRepository(context: Context) {
         }
     }
 
+    private fun migrateLegacyFolderIfNeeded() {
+        val legacy = prefs.getString(KEY_FOLDER, null) ?: return
+        val existing = db.loadFolders()
+        if (existing.isEmpty()) {
+            val uri = runCatching { Uri.parse(legacy) }.getOrNull() ?: return
+            db.upsertFolder(uri, friendlyFolderName(uri))
+        }
+    }
+
+    private fun friendlyFolderName(uri: Uri): String {
+        val docId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull().orEmpty()
+        val tail = docId.substringAfter(':').substringAfterLast('/').ifEmpty { docId }
+        return tail.ifEmpty { uri.lastPathSegment ?: "Folder" }
+    }
+
     private fun computeHash(wallpaper: Wallpaper): String =
         FileFingerprint.readAndCompute(wallpaper.sizeBytes) {
             runCatching {
@@ -206,6 +328,7 @@ class LibraryRepository(context: Context) {
 
     private companion object {
         const val KEY_FOLDER = "folder_uri"
+        const val ARCHIVE_PREFIX = "_WallAudition_"
         const val HASH_PARALLELISM = 4
         const val HASH_BATCH_SIZE = 20
     }

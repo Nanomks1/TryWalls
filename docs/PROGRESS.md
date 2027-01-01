@@ -7,10 +7,13 @@
    update delivered, size drop awaiting owner rebuild confirmation.
 1. **Library** — pick wallpaper folder once (system folder picker, no broad
    photo permission), scan ~1000 images, fast grid, full-screen swipe.
-   Acceptance: browsing the owner's real library feels smooth. ← current
+   Acceptance: browsing the owner's real library feels smooth. Build after
+   the compileSdk 37.1 fix succeeded and the APK is small (owner, 2027-01-01);
+   library screen on his phone still to confirm.
 2. **Default overlay + sorting** — home/lock/none, 4×5 and 5×6 grids,
    keep/maybe/reject buttons + optional gestures, undo, filters, resume.
    Acceptance: sort a real batch without losing place or decisions.
+   Implemented 2027-01-01, awaiting owner build/test. ← current
 3. **Real overlay** — solid-color wizard, home+lock screenshots, chroma-key
    extraction with sensitivity slider. Acceptance: clean overlay from the
    owner's screenshots, good enough to judge by.

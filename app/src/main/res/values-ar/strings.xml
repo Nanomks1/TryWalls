@@ -9,4 +9,16 @@
     <string name="library_count">%1$d خلفية</string>
     <string name="library_back">رجوع</string>
     <string name="library_position">%1$d / %2$d</string>
+    <string name="library_progress">حُسم %1$d من %2$d</string>
+    <string name="library_resume">تابع من حيث توقفت</string>
+    <string name="library_filter_count">%1$s (%2$d)</string>
+    <string name="filter_all">الكل</string>
+    <string name="filter_undecided">غير محسومة</string>
+    <string name="decision_keep">تبقى</string>
+    <string name="decision_maybe">ربما</string>
+    <string name="decision_reject">تُرفض</string>
+    <string name="sorting_undo">تراجع</string>
+    <string name="overlay_home">الرئيسية</string>
+    <string name="overlay_lock">القفل</string>
+    <string name="overlay_none">بلا طبقة</string>
 </resources>

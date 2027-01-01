@@ -9,4 +9,16 @@
     <string name="library_count">%1$d wallpapers</string>
     <string name="library_back">Back</string>
     <string name="library_position">%1$d / %2$d</string>
+    <string name="library_progress">%1$d of %2$d decided</string>
+    <string name="library_resume">Continue where you left off</string>
+    <string name="library_filter_count">%1$s (%2$d)</string>
+    <string name="filter_all">All</string>
+    <string name="filter_undecided">Undecided</string>
+    <string name="decision_keep">Keep</string>
+    <string name="decision_maybe">Maybe</string>
+    <string name="decision_reject">Reject</string>
+    <string name="sorting_undo">Undo</string>
+    <string name="overlay_home">Home</string>
+    <string name="overlay_lock">Lock</string>
+    <string name="overlay_none">No overlay</string>
 </resources>

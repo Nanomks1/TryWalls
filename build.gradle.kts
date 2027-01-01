@@ -3,6 +3,6 @@
 // 2026-12-02), Compose BOM 2026.12.00 (Android Developers).
 // AGP 9 has built-in Kotlin: org.jetbrains.kotlin.android must NOT be applied.
 plugins {
-    id("com.android.application") version "9.5.3" apply false
-    id("org.jetbrains.kotlin.plugin.compose") version "2.5.0" apply false
+    id("com.android.application") version "9.1.1" apply false
+    id("org.jetbrains.kotlin.plugin.compose") version "2.4.21" apply false
 }

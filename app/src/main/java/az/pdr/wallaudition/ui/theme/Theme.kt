@@ -2,10 +2,13 @@ package az.pdr.wallaudition.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -14,9 +17,51 @@ import androidx.compose.ui.text.font.FontWeight
 import az.pdr.wallaudition.R
 
 // Calm neutral identity: the wallpaper's colors are the hero, the chrome stays
-// quiet. Olive accent chosen by the owner 2027-01-01 from visual options
-// (calm olive over stage blue and warm amber). Font: IBM Plex Sans Arabic, his call 2027-01-01.
+// quiet. Olive accent chosen by the owner 2027-01-01 from visual options.
+// Font: IBM Plex Sans Arabic (OFL 1.1, docs/IBM-Plex-OFL.txt).
 private val Accent = Color(0xFF8FAE6B)
+
+@Immutable
+data class DecisionPalette(
+    val keep: Color,
+    val onKeep: Color,
+    val maybe: Color,
+    val onMaybe: Color,
+    val reject: Color,
+    val onReject: Color,
+    val overlayScrim: Color,
+    val overlayPanel: Color,
+    val onOverlay: Color,
+)
+
+private val DarkDecisionPalette = DecisionPalette(
+    keep = Color(0xFF5D8040),
+    onKeep = Color(0xFFF3F8EC),
+    maybe = Color(0xFF9C7B3B),
+    onMaybe = Color(0xFFFDF8EC),
+    reject = Color(0xFF944743),
+    onReject = Color(0xFFFDF2F1),
+    overlayScrim = Color(0xFF101210).copy(alpha = 0.62f),
+    overlayPanel = Color(0xFF171A16).copy(alpha = 0.84f),
+    onOverlay = Color(0xFFF0F2EE),
+)
+
+private val LightDecisionPalette = DecisionPalette(
+    keep = Color(0xFF43632C),
+    onKeep = Color(0xFFFFFFFF),
+    maybe = Color(0xFF856426),
+    onMaybe = Color(0xFFFFFFFF),
+    reject = Color(0xFF8A3834),
+    onReject = Color(0xFFFFFFFF),
+    overlayScrim = Color(0xFF101210).copy(alpha = 0.62f),
+    overlayPanel = Color(0xFF171A16).copy(alpha = 0.84f),
+    onOverlay = Color(0xFFF0F2EE),
+)
+
+val LocalDecisionPalette = staticCompositionLocalOf { DarkDecisionPalette }
+
+val MaterialTheme.decisionPalette: DecisionPalette
+    @Composable get() = LocalDecisionPalette.current
 
 private val DarkColors = darkColorScheme(
     primary = Accent,
@@ -64,8 +109,6 @@ private val LightColors = lightColorScheme(
     outlineVariant = Color(0xFFC4C9BE),
 )
 
-// IBM Plex Sans Arabic (OFL 1.1, license in docs/IBM-Plex-OFL.txt),
-// chosen by the owner 2027-01-01. Covers Arabic and Latin in one family.
 private val PlexArabic = FontFamily(
     Font(R.font.ibm_plex_sans_arabic_regular, FontWeight.Normal),
     Font(R.font.ibm_plex_sans_arabic_medium, FontWeight.Medium),
@@ -100,9 +143,12 @@ fun WallAuditionTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit,
 ) {
-    MaterialTheme(
-        colorScheme = if (darkTheme) DarkColors else LightColors,
-        typography = AppTypography,
-        content = content,
-    )
+    val decisionPalette = if (darkTheme) DarkDecisionPalette else LightDecisionPalette
+    CompositionLocalProvider(LocalDecisionPalette provides decisionPalette) {
+        MaterialTheme(
+            colorScheme = if (darkTheme) DarkColors else LightColors,
+            typography = AppTypography,
+            content = content,
+        )
+    }
 }

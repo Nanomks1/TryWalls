@@ -33,7 +33,8 @@ adapted to Compose and Material 3. See `README.md` for sources.
 - Comfortable sizes, no tiny labels. Decision buttons are large targets.
 - Short, plain UI text in both languages. Name actions by outcome
   (Keep / Maybe / Reject), not by mechanism. No marketing copy in the app.
-- Copy never implies the app applies wallpapers; it judges and sorts only.
+- Copy never claims planned features (such as live wallpaper or floating
+  controls) exist until they are actually built and tested.
 
 ## Layout and touch (better-layout, better-accessibility)
 

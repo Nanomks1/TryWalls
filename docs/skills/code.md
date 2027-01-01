@@ -26,8 +26,12 @@ skills/docs and lessons learned building this app.
 
 - Folder access via the system picker with persisted permission; no broad
   photo permission, no internet permission.
-- The app never changes the wallpaper (owner decision 2027-01-01);
-  judging and sorting only. Never promise what the platform will not do.
+- No extra permissions are added before Phase 2. Planned Phase 2 features
+  (live wallpaper + floating bar + lock-screen notification) will require
+  explicit user opt-in and clear explanation of `SYSTEM_ALERT_WINDOW`,
+  foreground service, and notification permissions, plus honest warnings
+  about Android 14+ (previous static wallpaper cannot be read back) and
+  Android's 1-second throttle on system color updates.
 - Originals are read-only. Adjustments are preview parameters only.
 - Learn from other open-source apps' behavior; do not copy their code
   without a deliberate license decision.
@@ -47,7 +51,7 @@ skills/docs and lessons learned building this app.
 
 ## Quality gates
 
-- Unit tests for logic (extraction thresholds, decision store).
+- Unit tests for logic (fast file hash, crop bounds, decision store, undo).
 - Screenshot tests for core screens in EN/AR, light/dark, when the UI
   stabilizes.
 - A phase is done when its acceptance check passes on the owner's phone.

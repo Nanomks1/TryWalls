@@ -26,20 +26,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import az.pdr.wallaudition.overlay.RealOverlay
 import az.pdr.wallaudition.sorting.OverlayMode
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import coil3.compose.AsyncImage
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
- * Phase 2 default overlay: a calm, editable stand-in for a real home/lock
- * screen (widget area, icon grid, dock / clock, shortcuts) so a wallpaper
- * can be judged under icons before committing. The real screenshot overlay
- * arrives in phase 3; both stay equal choices.
+ * Calm default home/lock overlay (widget area, icon grid, dock / clock,
+ * shortcuts) for judging a wallpaper inside the app.
  */
 @Composable
 fun DefaultOverlay(mode: OverlayMode, gridColumns: Int) {
@@ -47,8 +41,6 @@ fun DefaultOverlay(mode: OverlayMode, gridColumns: Int) {
         OverlayMode.NONE -> Unit
         OverlayMode.HOME -> HomeOverlay(gridColumns)
         OverlayMode.LOCK -> LockOverlay()
-        OverlayMode.REAL_HOME -> RealOverlayImage(home = true)
-        OverlayMode.REAL_LOCK -> RealOverlayImage(home = false)
     }
 }
 
@@ -173,19 +165,5 @@ private fun LockOverlay() {
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun RealOverlayImage(home: Boolean) {
-    val context = LocalContext.current
-    val file = if (home) RealOverlay.homeFile(context) else RealOverlay.lockFile(context)
-    if (file.exists()) {
-        AsyncImage(
-            model = file,
-            contentDescription = null,
-            contentScale = ContentScale.FillBounds,
-            modifier = Modifier.fillMaxSize(),
-        )
     }
 }

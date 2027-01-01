@@ -1,0 +1,374 @@
+package az.pdr.wallaudition.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.net.Uri
+import az.pdr.wallaudition.editor.CropMath
+import az.pdr.wallaudition.editor.EditState
+import az.pdr.wallaudition.library.Wallpaper
+import az.pdr.wallaudition.sorting.Decision
+import az.pdr.wallaudition.sorting.ScreenTarget
+import az.pdr.wallaudition.sorting.SortingLogic
+import az.pdr.wallaudition.sorting.UndoItem
+
+/**
+ * Built-in Android SQLite store (zero extra runtime dependencies).
+ * Decisions, edits, and undo history are keyed by partial file fingerprint
+ * so they survive folder re-picks, renames, and moves. The wallpapers table
+ * uses URI as primary key so byte-identical duplicates in the same folder
+ * both stay visible for future duplicate detection.
+ */
+class WallAuditionDatabase private constructor(
+    context: Context,
+) : SQLiteOpenHelper(context, DATABASE_NAME, null, DATABASE_VERSION) {
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE folders (
+                uri TEXT PRIMARY KEY,
+                display_name TEXT,
+                excluded INTEGER NOT NULL DEFAULT 0,
+                added_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE wallpapers (
+                uri TEXT PRIMARY KEY,
+                fingerprint TEXT NOT NULL,
+                folder_uri TEXT NOT NULL,
+                name TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                last_modified INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            "CREATE INDEX idx_wallpapers_folder ON wallpapers(folder_uri)",
+        )
+        db.execSQL(
+            "CREATE INDEX idx_wallpapers_fingerprint ON wallpapers(fingerprint)",
+        )
+        db.execSQL(
+            """
+            CREATE TABLE decisions (
+                fingerprint TEXT NOT NULL,
+                target TEXT NOT NULL DEFAULT 'SHARED',
+                decision TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (fingerprint, target)
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE edits (
+                fingerprint TEXT NOT NULL,
+                target TEXT NOT NULL DEFAULT 'SHARED',
+                scale REAL NOT NULL,
+                offset_x REAL NOT NULL,
+                offset_y REAL NOT NULL,
+                dim REAL NOT NULL,
+                blur REAL NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (fingerprint, target)
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE undo_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                fingerprint TEXT NOT NULL,
+                target TEXT NOT NULL DEFAULT 'SHARED',
+                previous_decision TEXT,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        // Future schema migrations must alter tables in place and preserve data.
+    }
+
+    fun upsertFolder(uri: Uri, displayName: String? = null) {
+        val values = ContentValues().apply {
+            put("uri", uri.toString())
+            put("display_name", displayName)
+            put("excluded", 0)
+            put("added_at", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict(
+            "folders",
+            null,
+            values,
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
+    fun loadCachedFingerprints(folderUri: Uri): Map<String, CachedFileMeta> {
+        val result = mutableMapOf<String, CachedFileMeta>()
+        readableDatabase.rawQuery(
+            "SELECT uri, fingerprint, size_bytes, last_modified FROM wallpapers WHERE folder_uri = ?",
+            arrayOf(folderUri.toString()),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result[cursor.getString(0)] = CachedFileMeta(
+                    fingerprint = cursor.getString(1),
+                    sizeBytes = cursor.getLong(2),
+                    lastModified = cursor.getLong(3),
+                )
+            }
+        }
+        return result
+    }
+
+    fun loadWallpapers(folderUri: Uri): List<Wallpaper> {
+        val list = mutableListOf<Wallpaper>()
+        readableDatabase.rawQuery(
+            """
+            SELECT uri, name, fingerprint, mime_type, size_bytes, last_modified
+            FROM wallpapers
+            WHERE folder_uri = ?
+            ORDER BY LOWER(name) ASC
+            """.trimIndent(),
+            arrayOf(folderUri.toString()),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                list.add(
+                    Wallpaper(
+                        uri = Uri.parse(cursor.getString(0)),
+                        name = cursor.getString(1),
+                        fingerprint = cursor.getString(2),
+                        mimeType = cursor.getString(3),
+                        sizeBytes = cursor.getLong(4),
+                        lastModified = cursor.getLong(5),
+                    ),
+                )
+            }
+        }
+        return list
+    }
+
+    fun replaceFolderWallpapers(folderUri: Uri, wallpapers: List<Wallpaper>) {
+        val now = System.currentTimeMillis()
+        val folderKey = folderUri.toString()
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("wallpapers", "folder_uri = ?", arrayOf(folderKey))
+            for (item in wallpapers) {
+                val values = ContentValues().apply {
+                    put("uri", item.uri.toString())
+                    put("fingerprint", item.fingerprint)
+                    put("folder_uri", folderKey)
+                    put("name", item.name)
+                    put("mime_type", item.mimeType)
+                    put("size_bytes", item.sizeBytes)
+                    put("last_modified", item.lastModified)
+                    put("updated_at", now)
+                }
+                db.insertWithOnConflict(
+                    "wallpapers",
+                    null,
+                    values,
+                    SQLiteDatabase.CONFLICT_REPLACE,
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun loadDecisions(target: ScreenTarget = ScreenTarget.SHARED): Map<String, Decision> {
+        val map = mutableMapOf<String, Decision>()
+        readableDatabase.rawQuery(
+            "SELECT fingerprint, decision FROM decisions WHERE target = ?",
+            arrayOf(target.name),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val fingerprint = cursor.getString(0)
+                val decision = runCatching { Decision.valueOf(cursor.getString(1)) }.getOrNull()
+                if (decision != null) {
+                    map[fingerprint] = decision
+                }
+            }
+        }
+        return map
+    }
+
+    fun saveDecision(
+        fingerprint: String,
+        decision: Decision?,
+        target: ScreenTarget = ScreenTarget.SHARED,
+    ) {
+        val db = writableDatabase
+        if (decision == null) {
+            db.delete(
+                "decisions",
+                "fingerprint = ? AND target = ?",
+                arrayOf(fingerprint, target.name),
+            )
+        } else {
+            val values = ContentValues().apply {
+                put("fingerprint", fingerprint)
+                put("target", target.name)
+                put("decision", decision.name)
+                put("updated_at", System.currentTimeMillis())
+            }
+            db.insertWithOnConflict(
+                "decisions",
+                null,
+                values,
+                SQLiteDatabase.CONFLICT_REPLACE,
+            )
+        }
+    }
+
+    fun loadEdits(target: ScreenTarget = ScreenTarget.SHARED): Map<String, EditState> {
+        val map = mutableMapOf<String, EditState>()
+        readableDatabase.rawQuery(
+            "SELECT fingerprint, scale, offset_x, offset_y, dim, blur FROM edits WHERE target = ?",
+            arrayOf(target.name),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val fingerprint = cursor.getString(0)
+                val state = CropMath.clamp(
+                    EditState(
+                        scale = cursor.getFloat(1),
+                        offsetX = cursor.getFloat(2),
+                        offsetY = cursor.getFloat(3),
+                        dim = cursor.getFloat(4),
+                        blur = cursor.getFloat(5),
+                    ),
+                )
+                if (!state.isDefault) {
+                    map[fingerprint] = state
+                }
+            }
+        }
+        return map
+    }
+
+    fun saveEdit(
+        fingerprint: String,
+        rawEdit: EditState,
+        target: ScreenTarget = ScreenTarget.SHARED,
+    ) {
+        val edit = CropMath.clamp(rawEdit)
+        val db = writableDatabase
+        if (edit.isDefault) {
+            db.delete(
+                "edits",
+                "fingerprint = ? AND target = ?",
+                arrayOf(fingerprint, target.name),
+            )
+            return
+        }
+        val values = ContentValues().apply {
+            put("fingerprint", fingerprint)
+            put("target", target.name)
+            put("scale", edit.scale)
+            put("offset_x", edit.offsetX)
+            put("offset_y", edit.offsetY)
+            put("dim", edit.dim)
+            put("blur", edit.blur)
+            put("updated_at", System.currentTimeMillis())
+        }
+        db.insertWithOnConflict(
+            "edits",
+            null,
+            values,
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
+    fun pushUndo(
+        fingerprint: String,
+        previous: Decision?,
+        target: ScreenTarget = ScreenTarget.SHARED,
+    ) {
+        val db = writableDatabase
+        val values = ContentValues().apply {
+            put("fingerprint", fingerprint)
+            put("target", target.name)
+            put("previous_decision", previous?.name)
+            put("created_at", System.currentTimeMillis())
+        }
+        db.insert("undo_history", null, values)
+        db.execSQL(
+            """
+            DELETE FROM undo_history
+            WHERE target = ?
+              AND id NOT IN (
+                  SELECT id FROM undo_history
+                  WHERE target = ?
+                  ORDER BY id DESC
+                  LIMIT ?
+              )
+            """.trimIndent(),
+            arrayOf(target.name, target.name, SortingLogic.MAX_UNDO_HISTORY.toString()),
+        )
+    }
+
+    fun popUndo(target: ScreenTarget = ScreenTarget.SHARED): UndoItem? {
+        val db = writableDatabase
+        val item = db.rawQuery(
+            """
+            SELECT id, fingerprint, previous_decision, created_at
+            FROM undo_history
+            WHERE target = ?
+            ORDER BY id DESC
+            LIMIT 1
+            """.trimIndent(),
+            arrayOf(target.name),
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) return@use null
+            val previousName = if (cursor.isNull(2)) null else cursor.getString(2)
+            UndoItem(
+                id = cursor.getLong(0),
+                fingerprint = cursor.getString(1),
+                previous = previousName?.let { runCatching { Decision.valueOf(it) }.getOrNull() },
+                createdAt = cursor.getLong(3),
+            )
+        } ?: return null
+
+        db.delete("undo_history", "id = ?", arrayOf(item.id.toString()))
+        return item
+    }
+
+    fun hasUndo(target: ScreenTarget = ScreenTarget.SHARED): Boolean =
+        readableDatabase.rawQuery(
+            "SELECT 1 FROM undo_history WHERE target = ? LIMIT 1",
+            arrayOf(target.name),
+        ).use { it.moveToFirst() }
+
+    data class CachedFileMeta(
+        val fingerprint: String,
+        val sizeBytes: Long,
+        val lastModified: Long,
+    )
+
+    companion object {
+        private const val DATABASE_NAME = "wallaudition.db"
+        private const val DATABASE_VERSION = 1
+
+        @Volatile
+        private var instance: WallAuditionDatabase? = null
+
+        fun getInstance(context: Context): WallAuditionDatabase =
+            instance ?: synchronized(this) {
+                instance ?: WallAuditionDatabase(context.applicationContext).also {
+                    instance = it
+                }
+            }
+    }
+}

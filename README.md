@@ -1,20 +1,18 @@
 # WallAudition
 
-Try a wallpaper under your real home-screen icons, widgets, and lock-screen
-clock before you commit to it, so a picture that looks great alone does not
-clash once it is on your screen. WallAudition is for judging and sorting
-only; it never changes your wallpaper.
+Try a wallpaper from your personal library before you commit to it.
+In the current build, WallAudition offers a calm default home/lock overlay
+inside the app and fast sorting. It is being rebuilt around a **planned**
+live wallpaper + floating bar session (not implemented yet) so you can judge
+candidates directly behind your real icons, widgets, and clock.
 
-> **Status: Alpha.** WallAudition is under active development and not yet
-> feature-complete. Expect rough edges and logic bugs; feedback and bug
-> reports are welcome.
+> **Status: Alpha (Phase 0 cleanup complete).** WallAudition is under
+> active development and not yet feature-complete.
 
-## Features
+## Features (Available Now)
 
-- Judge candidates from a large personal library in seconds, without
-  applying each one.
-- Two overlays, your choice: an editable default (icon grid, widget area,
-  dock, lock clock) or your real screens extracted from screenshots.
+- Browse a user-picked wallpaper folder without modifying originals.
+- Calm default home/lock overlay (or no overlay) inside the app.
 - Sort fast: keep / maybe / reject, with gestures, undo, filters, and
   resume where you stopped.
 - Basic per-image preview adjustments (crop, dim, blur) that never touch
@@ -22,16 +20,19 @@ only; it never changes your wallpaper.
 - Free, no ads, no account, no cloud. Everything stays on the device.
 - English and Arabic, RTL-native. Android 10+.
 
-## Privacy
+## Planned (Not Added Yet)
 
-WallAudition works fully offline and has no internet permission. Your
-images never leave your device. See [PRIVACY.md](PRIVACY.md).
-
-## Future
-
-Applying wallpapers from inside the app — setting home/lock directly and
-day/night live pairs that switch with the system theme — may come later.
-For now the focus is only the first goal: judging and sorting.
+- **Live wallpaper + floating bar session** (Phase 2) to audition
+  candidates behind your real launcher icons, widgets, and clock, plus a
+  persistent notification for lock-screen switching.
+- Planned permissions for Phase 2 only: floating overlay
+  (`SYSTEM_ALERT_WINDOW`), foreground session service, and notifications.
+  None of these are requested in the current build.
+- **Android 14+ note:** Android prevents reading back the previous static
+  wallpaper automatically, so ending a planned live session will ask users
+  to restore it manually unless they apply a winner.
+- Day/night automatic pairs, smart filters, duplicate detection, and
+  side-by-side compare (see [ROADMAP.md](ROADMAP.md)).
 
 ## Building
 
@@ -49,21 +50,29 @@ Built with AI assistance; every build is tested on a real phone.
 
 # WallAudition بالعربية
 
-جرّب الخلفية تحت أيقوناتك وويدجتك الحقيقية وساعة قفل شاشتك قبل أن تستقر
-عليها، حتى لا تتصادم صورة جميلة وحدها مع ما فوقها. WallAudition للحكم
-والفرز فقط؛ ولا يغيّر خلفيتك أبدًا.
+عاين خلفياتك وافرزها من مجلدك الشخصي قبل أن تستقر على واحدة.
+يوفّر WallAudition في النسخة الحالية طبقة رئيسية/قفل افتراضية هادئة داخل
+التطبيق مع فرز سريع. ويجري التحضير لبناء محرك **مخطط له** (لم يُضف بعد)
+يعتمد على **الخلفية الحية + الشريط العائم** لتجربة الخلفيات مباشرةً خلف
+أيقوناتك وودجتاتك وساعتك الحقيقية.
 
-> **الحالة: ألفا.** التطبيق قيد التطوير النشط وليس مكتمل المزايا بعد.
-> توقّع بعض الحواف الخشنة والأخطاء المنطقية؛ الملاحظات وبلاغات الأعطال مرحّب بها.
+> **الحالة: ألفا (اكتمل تنظيف المرحلة 0).** التطبيق قيد التطوير النشط.
 
-فرز سريع (تبقى / ربما / تُرفض) مع تراجع وفلاتر واستئناف، وتعديلات
-معاينة أساسية لا تمسّ الأصل. مجاني بلا إعلانات، وكل شيء يبقى على
-الجهاز. بالعربية والإنجليزية، أندرويد 10 فأعلى.
+### المتاح حالياً
+- تصفح مجلد تختاره دون المساس بالملفات الأصلية.
+- طبقة رئيسية/قفل افتراضية هادئة داخل التطبيق (أو بلا طبقة).
+- فرز سريع (تبقى / ربما / تُرفض) مع تراجع وفلاتر واستئناف، وتعديلات قصّ
+  وتعتيم وتمويه للمعاينة فقط.
+- مجاني بلا إعلانات ولا حساب ولا إنترنت. بالعربية والإنجليزية، أندرويد 10+.
 
-## مستقبلًا
-
-قد يأتي لاحقًا تطبيق الخلفيات من داخل التطبيق: تعيين الرئيسية/القفل
-مباشرة، وأزواج نهارية/ليلية حية تبدّل مع وضع النظام. التركيز حاليًا
-على الهدف الأول فقط: الحكم والفرز.
+### مخطط له لاحقاً (لم يُضف بعد)
+- جلسة **الخلفية الحية + الشريط العائم** (المرحلة 2) مع إشعار دائم للتبديل
+  على شاشة القفل.
+- الصلاحيات المخطط لها للمرحلة 2 فقط (ليست مطلوبة حالياً): العرض فوق
+  التطبيقات، خدمة الجلسة في الواجهة، والإشعارات.
+- **ملاحظة أندرويد 14+:** لا يسمح أندرويد بقراءة الخلفية الثابتة السابقة
+  تلقائياً لإعادتها، لذا سيُنبَّه المستخدم لإعادتها يدوياً عند إنهاء الجلسة
+  المستقبلية ما لم يثبّت فائزة.
+- التفاصيل الكاملة في [ROADMAP.md](ROADMAP.md).
 
 بُني بمساعدة الذكاء الاصطناعي، وكل بناء يُختبر على هاتف حقيقي.

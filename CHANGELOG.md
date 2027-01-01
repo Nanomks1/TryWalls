@@ -2,8 +2,34 @@
 
 ## Unreleased
 
+### Phase 1 — Clean Core & Key Fixes
+- Added built-in SQLite storage (zero new runtime dependencies) keyed by
+  fast partial file fingerprint (size + head/tail samples, cached via
+  size/last-modified), with schema ready for multi-folder exclusions and
+  separate home/lock decisions and edits.
+- Split the large monolithic library screen into focused UI and pure
+  Kotlin logic modules (`SortingPagerScreen`, `EditPanel`, `CommonUi`,
+  `CropMath`, `SortingLogic`, `FileFingerprint`, `SoftwareBlur`).
+- Fixed filtered viewing to stay inside the active filter snapshot,
+  preloaded neighbor edits to stop swipe snapping, clamped pan offsets
+  by zoom level to prevent black borders, debounced edit saves, and
+  persisted undo history in SQLite off the main thread.
+- Added lightweight downscaled software blur preview for Android 10–11
+  with an honest inline note; kept native RenderEffect blur on Android 12+.
+- Sized grid thumbnails for large libraries, unified decision colors with
+  semantic olive theme tokens, enforced 48dp minimum touch targets, and
+  added JVM unit tests (JUnit 4, test-only).
+
+### Phase 0 — Cleanup & Direction Reset
+- Removed the legacy screenshot-based overlay extraction (`RealOverlay`,
+  `RealOverlayWizard`), its overlay modes, and its EN/AR strings.
+- Updated onboarding text and project documentation honestly to describe
+  the current build (calm default overlay + sorting) and note the planned
+  live wallpaper + floating bar direction (not yet implemented).
+
+### Baseline
 - Library browsing from a user-picked folder.
-- Default and real-screenshot overlays for judging wallpapers under icons.
+- Calm default home/lock overlay (or no overlay) inside the app.
 - Keep / maybe / reject sorting with gestures, undo, filters, and resume.
 - Per-image crop, dim, and blur preview adjustments.
 - English and Arabic, RTL-native. Free, no ads, fully offline.

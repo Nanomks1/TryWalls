@@ -1,36 +1,41 @@
 package az.pdr.wallaudition.sorting
 
 import android.content.Context
-import android.net.Uri
-
-enum class Decision { KEEP, MAYBE, REJECT }
-
-enum class OverlayMode { HOME, LOCK, REAL_HOME, REAL_LOCK, NONE }
+import az.pdr.wallaudition.data.WallAuditionDatabase
 
 /**
- * Phase 2 persistence: sorting decisions, overlay choice, and resume point.
- * Keyed by image URI so decisions survive rescans and folder re-picks.
- * Originals are never touched.
+ * Persists sorting decisions and undo history in SQLite keyed by fast file
+ * fingerprint, while keeping small UI preferences in SharedPreferences.
  */
 class DecisionStore(context: Context) {
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("sorting", Context.MODE_PRIVATE)
+    private val db = WallAuditionDatabase.getInstance(appContext)
 
-    private val prefs = context.getSharedPreferences("sorting", Context.MODE_PRIVATE)
+    fun loadDecisions(target: ScreenTarget = ScreenTarget.SHARED): Map<String, Decision> =
+        db.loadDecisions(target)
 
-    fun loadDecisions(): Map<String, Decision> =
-        prefs.all.entries.mapNotNull { (key, value) ->
-            if (!key.startsWith(KEY_DECISION_PREFIX)) return@mapNotNull null
-            val decision = runCatching {
-                Decision.valueOf(value as String)
-            }.getOrNull() ?: return@mapNotNull null
-            key.removePrefix(KEY_DECISION_PREFIX) to decision
-        }.toMap()
-
-    fun saveDecision(uri: Uri, decision: Decision?) {
-        val key = KEY_DECISION_PREFIX + uri.toString()
-        prefs.edit().apply {
-            if (decision == null) remove(key) else putString(key, decision.name)
-        }.apply()
+    fun saveDecision(
+        fingerprint: String,
+        decision: Decision?,
+        target: ScreenTarget = ScreenTarget.SHARED,
+    ) {
+        db.saveDecision(fingerprint, decision, target)
     }
+
+    fun pushUndo(
+        fingerprint: String,
+        previous: Decision?,
+        target: ScreenTarget = ScreenTarget.SHARED,
+    ) {
+        db.pushUndo(fingerprint, previous, target)
+    }
+
+    fun popUndo(target: ScreenTarget = ScreenTarget.SHARED): UndoItem? =
+        db.popUndo(target)
+
+    fun hasUndo(target: ScreenTarget = ScreenTarget.SHARED): Boolean =
+        db.hasUndo(target)
 
     var overlayMode: OverlayMode
         get() = runCatching {
@@ -43,19 +48,18 @@ class DecisionStore(context: Context) {
         get() = prefs.getInt(KEY_GRID_COLUMNS, 4)
         set(value) = prefs.edit().putInt(KEY_GRID_COLUMNS, value).apply()
 
-    var lastSeenUri: String?
-        get() = prefs.getString(KEY_LAST_SEEN, null)
-        set(value) = prefs.edit().putString(KEY_LAST_SEEN, value).apply()
+    var lastSeenFingerprint: String?
+        get() = prefs.getString(KEY_LAST_SEEN_FINGERPRINT, null)
+        set(value) = prefs.edit().putString(KEY_LAST_SEEN_FINGERPRINT, value).apply()
 
     var onboarded: Boolean
         get() = prefs.getBoolean(KEY_ONBOARDED, false)
         set(value) = prefs.edit().putBoolean(KEY_ONBOARDED, value).apply()
 
     private companion object {
-        const val KEY_DECISION_PREFIX = "decision:"
         const val KEY_OVERLAY = "overlay_mode"
         const val KEY_GRID_COLUMNS = "grid_columns"
-        const val KEY_LAST_SEEN = "last_seen_uri"
+        const val KEY_LAST_SEEN_FINGERPRINT = "last_seen_fingerprint"
         const val KEY_ONBOARDED = "onboarded"
     }
 }

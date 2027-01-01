@@ -7,3 +7,5 @@ local.properties
 *.keystore
 *.jks
 .idea/
+public/
+.aistudio/

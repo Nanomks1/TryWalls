@@ -8,16 +8,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import az.pdr.wallaudition.R
 
-/** Phase 6 first-launch onboarding for strangers: what it does, privacy, start. */
+/** First-launch onboarding: what it does now, privacy, start. */
 @Composable
 fun OnboardingScreen(onDone: () -> Unit) {
     Column(
@@ -48,7 +50,13 @@ fun OnboardingScreen(onDone: () -> Unit) {
             text = stringResource(R.string.onboarding_privacy),
             style = MaterialTheme.typography.bodyMedium,
         )
-        Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) {
+        Button(
+            onClick = onDone,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("onboarding_start_button"),
+        ) {
             Text(stringResource(R.string.onboarding_start))
         }
     }

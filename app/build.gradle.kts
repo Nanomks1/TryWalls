@@ -25,7 +25,19 @@ android {
         resourceConfigurations += listOf("en", "ar")
     }
 
+    signingConfigs {
+        create("debugConfig") {
+            storeFile = file("${rootDir}/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debugConfig")
+        }
         release {
             // R8 shrink + obfuscate: without this, Compose/Material3 ship
             // whole and an empty app weighs ~20MB. Signing happens in
@@ -64,4 +76,6 @@ dependencies {
     // Used directly (Dispatchers/withContext/launch); declared explicitly
     // instead of relying on transitive dependencies.
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    // Unit tests only (not packaged into the APK).
+    testImplementation("junit:junit:4.13.2")
 }

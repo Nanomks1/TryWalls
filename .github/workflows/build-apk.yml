@@ -50,17 +50,17 @@ jobs:
             echo "Add them in Settings -> Secrets and variables -> Actions, then re-run."
             exit 1
           fi
-          echo "$KS_B64" | tr -d ' \r\n' | base64 -d > trywalls.p12 || { echo "::error::KEYSTORE_BASE64 is not valid base64"; exit 1; }
+          echo "$KS_B64" | tr -d ' \r\n' | base64 -d > wallaudition.p12 || { echo "::error::KEYSTORE_BASE64 is not valid base64"; exit 1; }
           BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
           $BT/zipalign -f -p 4 app/build/outputs/apk/release/app-release-unsigned.apk aligned.apk
-          $BT/apksigner sign --ks trywalls.p12 --ks-pass env:KS_PASS \
+          $BT/apksigner sign --ks wallaudition.p12 --ks-pass env:KS_PASS \
             --ks-key-alias "$KEY_ALIAS_IN" --key-pass env:KEY_PASS_IN \
-            --out trywalls-release.apk aligned.apk
-          $BT/apksigner verify trywalls-release.apk
+            --out wallaudition-release.apk aligned.apk
+          $BT/apksigner verify wallaudition-release.apk
           echo "Signed OK"
       - name: Name the APK by version
-        run: mv trywalls-release.apk "trywalls-v$VN.apk"
+        run: mv wallaudition-release.apk "wallaudition-v$VN.apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: trywalls-v${{ env.VN }}
-          path: trywalls-v${{ env.VN }}.apk
+          name: wallaudition-v${{ env.VN }}
+          path: wallaudition-v${{ env.VN }}.apk

@@ -1,4 +1,4 @@
-# TryWalls
+# WallAudition
 
 Try a wallpaper under your real home-screen icons, widgets and lock-screen
 clock before you set it — so a picture that looks great alone does not clash
@@ -23,11 +23,11 @@ GitHub Actions builds and signs the APK on every push to `main`
 (`.github/workflows/build-apk.yml`). Signing uses repository secrets:
 `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`.
 
-Package: `az.pdr.trywalls` · Android 10+ · Kotlin + Jetpack Compose
+Package: `az.pdr.wallaudition` · Android 10+ · Kotlin + Jetpack Compose
 
 ---
 
-# TryWalls بالعربية
+# WallAudition بالعربية
 
 جرّب الخلفية تحت أيقوناتك وويدجتك الحقيقية وساعة قفل شاشتك قبل تعيينها،
 حتى لا تتصادم صورة جميلة وحدها مع ما فوقها بعد التطبيق.

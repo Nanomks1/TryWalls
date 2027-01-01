@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">TryWalls</string>
-    <string name="library_no_folder">اختر المجلد الذي تعيش فيه خلفياتك. يقرأه TryWalls فقط، وذلك المجلد وحده.</string>
+    <string name="app_name">WallAudition</string>
+    <string name="library_no_folder">اختر المجلد الذي تعيش فيه خلفياتك. يقرأه WallAudition فقط، وذلك المجلد وحده.</string>
     <string name="library_pick_folder">اختر مجلد الخلفيات</string>
     <string name="library_change_folder">غيّر المجلد</string>
     <string name="library_scanning">جارٍ مسح خلفياتك…</string>
@@ -24,10 +24,10 @@
     <string name="overlay_real_home">رئيسيتي</string>
     <string name="overlay_real_lock">قفلي</string>
     <string name="real_overlay_title">طبقة حقيقية من لقطاتي</string>
-    <string name="real_overlay_intro">عيّن لونًا صارخًا موحّدًا خلفيةً لدقيقة، والتقط شاشتَي الرئيسية والقفل، وسيزيل TryWalls اللون ويُبقي أيقوناتك وودجتاتك وساعتك الحقيقية طبقةً شفافة.</string>
+    <string name="real_overlay_intro">عيّن لونًا صارخًا موحّدًا خلفيةً لدقيقة، والتقط شاشتَي الرئيسية والقفل، وسيزيل WallAudition اللون ويُبقي أيقوناتك وودجتاتك وساعتك الحقيقية طبقةً شفافة.</string>
     <string name="real_overlay_step_color">١. اختر لونًا واحفظه</string>
     <string name="real_overlay_save_color">احفظ صورة اللون</string>
-    <string name="real_overlay_saved">حُفظت في Pictures/TryWalls. عيّنها خلفية (رئيسية وقفل)، ثم التقط الشاشتين.</string>
+    <string name="real_overlay_saved">حُفظت في Pictures/WallAudition. عيّنها خلفية (رئيسية وقفل)، ثم التقط الشاشتين.</string>
     <string name="real_overlay_step_shots">٢. اختر لقطتيك</string>
     <string name="real_overlay_pick_home">لقطة الرئيسية</string>
     <string name="real_overlay_home_picked">الرئيسية ✓</string>
@@ -50,6 +50,31 @@
     <string name="editor_share">شارك</string>
     <string name="editor_reset">إعادة</string>
     <string name="editor_status_set">عُيّنت الخلفية.</string>
-    <string name="editor_status_exported">حُفظت في Pictures/TryWalls.</string>
+    <string name="editor_status_exported">حُفظت في Pictures/WallAudition.</string>
     <string name="editor_status_failed">لم ينجح ذلك. حاول مجددًا.</string>
+    <string name="day_night_title">زوج النهار / الليل</string>
+    <string name="day_night_intro">أربع صور تتبدل مع وضع النظام الفاتح/المظلم، لكل منها لون نص مفروض، ليبقى نص اللانشر وشريط الحالة مقروءًا.</string>
+    <string name="day_night_no_image">لا صورة بعد</string>
+    <string name="day_night_pick">اختر صورة</string>
+    <string name="day_night_text">النص:</string>
+    <string name="day_night_day">نهار</string>
+    <string name="day_night_night">ليل</string>
+    <string name="day_night_set_live">عيّنها خلفية حية</string>
+    <string name="day_night_note">هذا يستبدل خلفيتك الحية الحالية. التبديل يتبع سمة النظام؛ ولون النص المفروض يحتاج أندرويد 12 أو أحدث ولانشرًا يحترمه.</string>
+    <string name="slot_home_day">الرئيسية · نهار</string>
+    <string name="slot_home_night">الرئيسية · ليل</string>
+    <string name="slot_lock_day">القفل · نهار</string>
+    <string name="slot_lock_night">القفل · ليل</string>
+    <string name="text_auto">تلقائي</string>
+    <string name="text_dark">داكن</string>
+    <string name="text_light">فاتح</string>
+    <string name="onboarding_what">جرّب خلفياتك تحت أيقوناتك الحقيقية قبل أن تعيّنها.</string>
+    <string name="onboarding_overlays">احكم على كل خلفية تحت طبقة رئيسية/قفل افتراضية هادئة، أو استخرج أيقوناتك وودجتاتك وساعتك الحقيقية من لقطاتك. الاثنتان متساويتان؛ أنت تختار.</string>
+    <string name="onboarding_sort">افرز بسرعة: تبقى / ربما / تُرفض، واقصص وعتّم وموّه، ثم عيّن الرئيسية أو القفل أو الاثنتين. وزوج نهار/ليل يتبدل مع سمة نظامك.</string>
+    <string name="onboarding_privacy">مجاني، بلا إعلانات ولا حساب ولا إنترنت. تختار مجلدًا واحدًا؛ والأصول لا تتغير أبدًا.</string>
+    <string name="onboarding_start">ابدأ</string>
+    <string name="tag_none">وسم: لا شيء</string>
+    <string name="tag_day">وسم: نهار</string>
+    <string name="tag_night">وسم: ليل</string>
+    <string name="tag_both">وسم: الاثنان</string>
 </resources>

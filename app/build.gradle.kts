@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "az.pdr.trywalls"
+    namespace = "az.pdr.wallaudition"
     // Compose 1.13 requires compileSdk 37.1 (37 alone means 37.0 and fails
     // checkReleaseAarMetadata) and AGP 9.
     compileSdk {
@@ -14,7 +14,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "az.pdr.trywalls"
+        applicationId = "az.pdr.wallaudition"
         // Android 10+: needed for the live-wallpaper day/night mode and
         // WallpaperColors dark-text hints (same floor as Dark Mode Live Wallpaper).
         minSdk = 29

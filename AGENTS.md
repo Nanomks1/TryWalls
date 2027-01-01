@@ -1,4 +1,4 @@
-# AGENTS.md — TryWalls
+# AGENTS.md — WallAudition
 
 How any assistant works on this project. The owner (Az) is product owner and
 taste; he does not read or write code. Present decisions as visual or
@@ -6,9 +6,10 @@ functional choices he can judge, in his language (Arabic or English, mirroring
 him). Project files and this repo are the project's memory, not chat history.
 
 ## Constants
-- Name TryWalls (name-conflict check still owed before publishing: a TryWall
-  app with the same concept launched 2026-12-13).
-- Package `az.pdr.trywalls`, Android 10+ (minSdk 29), Kotlin + Compose + M3.
+- Name WallAudition (chosen 2027-01-01, replacing TryWalls which was too
+  close to the TryWall app launched 2026-12-13; full conflict check still
+  owed before publishing).
+- Package `az.pdr.wallaudition`, Android 10+ (minSdk 29), Kotlin + Compose + M3.
 - Public repo, GitHub Actions builds/signs. Secrets: `KEYSTORE_BASE64`,
   `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` — values are added by the
   owner in repo settings, never sent in chat, never committed.

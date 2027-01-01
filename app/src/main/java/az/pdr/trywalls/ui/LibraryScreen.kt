@@ -87,6 +87,7 @@ fun LibraryScreen() {
     var openIndex by remember { mutableStateOf<Int?>(null) }
     var filter by remember { mutableStateOf(LibraryFilter.ALL) }
     var showWizard by remember { mutableStateOf(false) }
+    var showDayNight by remember { mutableStateOf(false) }
     val decisions = remember {
         mutableStateMapOf<String, Decision>().apply { putAll(store.loadDecisions()) }
     }
@@ -122,6 +123,10 @@ fun LibraryScreen() {
 
     if (showWizard) {
         RealOverlayWizard(onClose = { showWizard = false })
+        return
+    }
+    if (showDayNight) {
+        DayNightScreen(onClose = { showDayNight = false })
         return
     }
 
@@ -196,6 +201,12 @@ fun LibraryScreen() {
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(start = 20.dp, top = 4.dp),
                 )
+                TextButton(
+                    onClick = { showDayNight = true },
+                    modifier = Modifier.padding(start = 12.dp),
+                ) {
+                    Text(stringResource(R.string.day_night_title))
+                }
                 TextButton(
                     onClick = { showWizard = true },
                     modifier = Modifier.padding(start = 12.dp),

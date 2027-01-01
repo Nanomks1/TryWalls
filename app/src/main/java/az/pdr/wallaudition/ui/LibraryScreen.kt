@@ -23,13 +23,18 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -50,6 +55,8 @@ import az.pdr.wallaudition.editor.EditState
 import az.pdr.wallaudition.editor.EditStore
 import az.pdr.wallaudition.library.LibraryRepository
 import az.pdr.wallaudition.library.Wallpaper
+import az.pdr.wallaudition.live.LivePermissions
+import az.pdr.wallaudition.live.LiveSessionController
 import az.pdr.wallaudition.sorting.Decision
 import az.pdr.wallaudition.sorting.DecisionStore
 import az.pdr.wallaudition.sorting.LibraryFilter
@@ -93,10 +100,13 @@ fun LibraryScreen() {
     val repository = remember { LibraryRepository(context) }
     val store = remember { DecisionStore(context) }
     val editStore = remember { EditStore(context) }
+    val liveController = remember { LiveSessionController.getInstance(context) }
+    val liveState by liveController.state.collectAsState()
     val scope = rememberCoroutineScope()
 
     var state by remember { mutableStateOf<LibraryState>(LibraryState.Scanning(0)) }
     var session by remember { mutableStateOf<ViewerSession?>(null) }
+    var liveSetupSession by remember { mutableStateOf<ViewerSession?>(null) }
     var filter by remember { mutableStateOf(LibraryFilter.ALL) }
     var overlayMode by remember { mutableStateOf(store.overlayMode) }
     var gridColumns by remember { mutableIntStateOf(store.gridColumns) }
@@ -175,11 +185,22 @@ fun LibraryScreen() {
 
     LaunchedEffect(Unit) { scan(useCacheFirst = true) }
 
+    // Sync decisions and newly resolved fingerprints from the live floating session.
+    LaunchedEffect(liveState.decisions, liveState.resolvedFingerprints, liveState.canUndo) {
+        if (liveState.resolvedFingerprints.isNotEmpty()) {
+            resolvedFingerprints.putAll(liveState.resolvedFingerprints)
+        }
+        if (liveState.isActive || liveState.decisions.isNotEmpty()) {
+            decisions.putAll(liveState.decisions)
+            canUndo = liveState.canUndo
+        }
+    }
+
     // Background fingerprinting runs only while browsing the library grid;
-    // it pauses automatically when the full-screen sorting viewer is open.
+    // it pauses automatically when the full-screen viewer or live session is open.
     val readyState = state as? LibraryState.Ready
-    LaunchedEffect(readyState?.wallpapers, session == null) {
-        if (session != null || readyState == null) return@LaunchedEffect
+    LaunchedEffect(readyState?.wallpapers, session == null, liveState.isActive) {
+        if (session != null || liveState.isActive || readyState == null) return@LaunchedEffect
         val pending = readyState.wallpapers.filter { keyOf(it).isEmpty() }
         if (pending.isEmpty()) {
             indexingProgress = null
@@ -205,12 +226,34 @@ fun LibraryScreen() {
     }
 
     BackHandler(enabled = session != null) { session = null }
+    BackHandler(enabled = liveSetupSession != null) { liveSetupSession = null }
 
     if (!onboarded) {
         OnboardingScreen(onDone = {
             store.onboarded = true
             onboarded = true
         })
+        return
+    }
+
+    val pendingLiveSetup = liveSetupSession
+    if (pendingLiveSetup != null) {
+        LiveSessionSetupScreen(
+            itemCount = pendingLiveSetup.items.size,
+            onStartSession = {
+                liveController.startSession(
+                    items = pendingLiveSetup.items,
+                    startIndex = pendingLiveSetup.startIndex,
+                    filter = pendingLiveSetup.filter,
+                    initialDecisions = decisions.toMap(),
+                    initialFingerprints = resolvedFingerprints.toMap(),
+                    hasUndo = canUndo,
+                )
+                liveSetupSession = null
+                LivePermissions.goHome(context)
+            },
+            onClose = { liveSetupSession = null },
+        )
         return
     }
 
@@ -381,6 +424,57 @@ fun LibraryScreen() {
                             .padding(horizontal = 16.dp, vertical = 4.dp),
                     )
                 }
+                val visible = SortingLogic.filterItems(
+                    items = wallpapers,
+                    filter = filter,
+                    decisionOf = { item ->
+                        val key = keyOf(item)
+                        if (key.isEmpty()) null else decisions[key]
+                    },
+                )
+                if (liveState.endedNoticePending) {
+                    Card(
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.live_ended_reminder),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        liveController.dismissEndedNotice()
+                                        LivePermissions.openSystemWallpaperPicker(context)
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("live_restore_wallpaper_button"),
+                                ) {
+                                    Text(stringResource(R.string.live_open_wallpaper_picker))
+                                }
+                                TextButton(
+                                    onClick = { liveController.dismissEndedNotice() },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("live_dismiss_reminder_button"),
+                                ) {
+                                    Text(stringResource(R.string.live_dismiss))
+                                }
+                            }
+                        }
+                    }
+                }
                 val resumeIndex = SortingLogic.resumeIndex(
                     items = wallpapers,
                     lastSeenKey = store.lastSeenFingerprint,
@@ -394,6 +488,28 @@ fun LibraryScreen() {
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    if (visible.isNotEmpty()) {
+                        item {
+                            AssistChip(
+                                onClick = {
+                                    val liveStart = if (filter == LibraryFilter.ALL && resumeIndex >= 0) {
+                                        resumeIndex
+                                    } else {
+                                        0
+                                    }
+                                    liveSetupSession = ViewerSession(
+                                        items = visible,
+                                        startIndex = liveStart,
+                                        filter = filter,
+                                    )
+                                },
+                                label = { Text(stringResource(R.string.live_start_chip)) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("start_live_session_chip"),
+                            )
+                        }
+                    }
                     if (resumeIndex >= 0 && decidedCount < wallpapers.size) {
                         item {
                             AssistChip(
@@ -451,14 +567,6 @@ fun LibraryScreen() {
                         )
                     }
                 }
-                val visible = SortingLogic.filterItems(
-                    items = wallpapers,
-                    filter = filter,
-                    decisionOf = { item ->
-                        val key = keyOf(item)
-                        if (key.isEmpty()) null else decisions[key]
-                    },
-                )
                 if (visible.isEmpty()) {
                     CenteredMessage(text = stringResource(R.string.library_filter_empty))
                 } else {

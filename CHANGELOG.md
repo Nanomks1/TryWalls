@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Phase 2 — Live Wallpaper & Floating Session Bar
+- Added `WallAuditionWallpaperService` rendering candidates strictly at
+  surface size (EXIF-aware, preview-safe) with **Fixed** (default) and
+  **Scroll** home-page modes plus **Fast** (default) and **Honest**
+  (throttled >= 1.1s) system color update modes.
+- Added `FloatingSessionService` (`specialUse` foreground service) with a
+  calm olive draggable, edge-snapping, collapsible horizontal floating bar
+  and a silent persistent lock-screen notification (Prev / Next / Stop).
+- Added a unified `LiveSessionController` sharing session state,
+  on-demand fingerprinting, SQLite decisions, and undo history, while
+  pausing background indexing automatically during live sessions.
+- Added `LiveSessionSetupScreen` explaining overlay, notification, and
+  live wallpaper setup, optional battery hint, and the Android 14+
+  limitation (plus a dismissible post-session reminder card).
+- Updated EN/AR strings, `PRIVACY.md`, and added unit tests for session
+  wrapping and color update throttling.
+
 ### Phase 1.5 — Fast Progressive Scan & Adaptive Overlay Layout
 - Split folder scanning into a fast metadata-only pass (showing the grid
   immediately with a live discovered count) plus bounded parallel

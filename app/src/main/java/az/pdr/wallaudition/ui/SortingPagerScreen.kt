@@ -74,6 +74,7 @@ internal fun SortingPagerScreen(
     sessionItems: List<Wallpaper>,
     startIndex: Int,
     activeFilter: LibraryFilter,
+    keyOf: (Wallpaper) -> String,
     decisions: Map<String, Decision>,
     edits: Map<String, EditState>,
     overlayMode: OverlayMode,
@@ -81,11 +82,11 @@ internal fun SortingPagerScreen(
     canUndo: Boolean,
     onOverlayModeChange: (OverlayMode) -> Unit,
     onGridColumnsChange: (Int) -> Unit,
-    onLastSeenChange: (String) -> Unit,
+    onLastSeenChange: (Wallpaper) -> Unit,
     onDecide: (Wallpaper, Decision) -> Unit,
     onUndo: ((String?) -> Unit) -> Unit,
-    onEditChange: (String, EditState) -> Unit,
-    onEditPersist: (String, EditState) -> Unit,
+    onEditChange: (Wallpaper, EditState) -> Unit,
+    onEditPersist: (Wallpaper, EditState) -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -99,36 +100,35 @@ internal fun SortingPagerScreen(
     var editing by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var pendingSaveJob by remember { mutableStateOf<Job?>(null) }
-    var pendingSaveKey by remember { mutableStateOf<String?>(null) }
+    var pendingSaveItem by remember { mutableStateOf<Wallpaper?>(null) }
     var pendingSaveEdit by remember { mutableStateOf<EditState?>(null) }
 
     fun flushPendingEdit() {
         pendingSaveJob?.cancel()
         pendingSaveJob = null
-        val key = pendingSaveKey
+        val item = pendingSaveItem
         val value = pendingSaveEdit
-        if (key != null && value != null) {
-            onEditPersist(key, value)
+        if (item != null && value != null) {
+            onEditPersist(item, value)
         }
-        pendingSaveKey = null
+        pendingSaveItem = null
         pendingSaveEdit = null
     }
 
-    fun updateEditDebounced(fingerprint: String, newEdit: EditState) {
+    fun updateEditDebounced(wallpaper: Wallpaper, newEdit: EditState) {
         val clamped = CropMath.clamp(newEdit)
-        onEditChange(fingerprint, clamped)
-        pendingSaveKey = fingerprint
+        onEditChange(wallpaper, clamped)
+        pendingSaveItem = wallpaper
         pendingSaveEdit = clamped
         pendingSaveJob?.cancel()
         pendingSaveJob = scope.launch {
             delay(300L)
-            onEditPersist(fingerprint, clamped)
-            pendingSaveKey = null
+            onEditPersist(wallpaper, clamped)
+            pendingSaveItem = null
             pendingSaveEdit = null
         }
     }
 
-    // Full-screen means full-screen: hide system bars while judging.
     val view = LocalView.current
     DisposableEffect(Unit) {
         val window = (view.context as? Activity)?.window
@@ -144,21 +144,25 @@ internal fun SortingPagerScreen(
 
     LaunchedEffect(pagerState.currentPage) {
         flushPendingEdit()
-        onLastSeenChange(sessionItems[pagerState.currentPage].fingerprint)
+        onLastSeenChange(sessionItems[pagerState.currentPage])
     }
 
     fun decideCurrent(decision: Decision) {
         val page = pagerState.currentPage
         val wallpaper = sessionItems[page]
+        val currentKey = keyOf(wallpaper)
         val updatedDecisions = decisions.toMutableMap().apply {
-            put(wallpaper.fingerprint, decision)
+            if (currentKey.isNotEmpty()) put(currentKey, decision)
         }
         onDecide(wallpaper, decision)
         val next = SortingLogic.nextIndexAfterDecision(
             currentIndex = page,
             sessionItems = sessionItems,
             filter = activeFilter,
-            decisionOf = { updatedDecisions[it.fingerprint] },
+            decisionOf = { item ->
+                val itemKey = keyOf(item)
+                if (itemKey.isEmpty()) null else updatedDecisions[itemKey]
+            },
         )
         if (next != null) {
             scope.launch { pagerState.animateScrollToPage(next) }
@@ -168,7 +172,7 @@ internal fun SortingPagerScreen(
     fun triggerUndo() {
         onUndo { restoredFingerprint ->
             if (restoredFingerprint != null) {
-                val restoredIndex = sessionItems.indexOfFirst { it.fingerprint == restoredFingerprint }
+                val restoredIndex = sessionItems.indexOfFirst { keyOf(it) == restoredFingerprint }
                 if (restoredIndex >= 0) {
                     scope.launch { pagerState.animateScrollToPage(restoredIndex) }
                 }
@@ -188,15 +192,16 @@ internal fun SortingPagerScreen(
             modifier = Modifier.fillMaxSize(),
         ) { page ->
             val wallpaper = sessionItems[page]
-            val pageEdit = edits[wallpaper.fingerprint] ?: EditState()
+            val itemKey = keyOf(wallpaper)
+            val pageEdit = if (itemKey.isNotEmpty()) edits[itemKey] ?: EditState() else EditState()
             var softBlurBitmap by remember(wallpaper.uri) { mutableStateOf<Bitmap?>(null) }
 
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
                 LaunchedEffect(wallpaper.uri, pageEdit.blur) {
-                    if (pageEdit.blur <= 0.01f) {
-                        softBlurBitmap = null
+                    softBlurBitmap = if (pageEdit.blur <= 0.01f) {
+                        null
                     } else {
-                        softBlurBitmap = SoftwareBlur.blurUri(context, wallpaper.uri, pageEdit.blur)
+                        SoftwareBlur.blurUri(context, wallpaper.uri, pageEdit.blur)
                     }
                 }
             }
@@ -212,14 +217,19 @@ internal fun SortingPagerScreen(
                     .pointerInput(page, editing) {
                         if (editing) {
                             detectTransformGestures { _, pan, zoom, _ ->
-                                val latest = edits[wallpaper.fingerprint] ?: EditState()
+                                val liveKey = keyOf(wallpaper)
+                                val latest = if (liveKey.isNotEmpty()) {
+                                    edits[liveKey] ?: EditState()
+                                } else {
+                                    EditState()
+                                }
                                 val updated = CropMath.applyTransform(
                                     current = latest,
                                     zoomChange = zoom,
                                     panFractionX = pan.x / size.width.coerceAtLeast(1),
                                     panFractionY = pan.y / size.height.coerceAtLeast(1),
                                 )
-                                updateEditDebounced(wallpaper.fingerprint, updated)
+                                updateEditDebounced(wallpaper, updated)
                             }
                         } else {
                             var dragY = 0f
@@ -290,7 +300,6 @@ internal fun SortingPagerScreen(
             }
         }
 
-        // Top controls
         AnimatedVisibility(
             visible = controlsVisible,
             enter = fadeIn(),
@@ -355,7 +364,6 @@ internal fun SortingPagerScreen(
             }
         }
 
-        // Bottom controls
         AnimatedVisibility(
             visible = controlsVisible || editing,
             enter = fadeIn(),
@@ -363,8 +371,9 @@ internal fun SortingPagerScreen(
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             val currentWallpaper = sessionItems[pagerState.currentPage]
-            val currentDecision = decisions[currentWallpaper.fingerprint]
-            val currentEdit = edits[currentWallpaper.fingerprint] ?: EditState()
+            val currentKey = keyOf(currentWallpaper)
+            val currentDecision = if (currentKey.isNotEmpty()) decisions[currentKey] else null
+            val currentEdit = if (currentKey.isNotEmpty()) edits[currentKey] ?: EditState() else EditState()
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
@@ -392,16 +401,16 @@ internal fun SortingPagerScreen(
                 if (editing) {
                     EditPanel(
                         edit = currentEdit,
-                        onEditChange = { updateEditDebounced(currentWallpaper.fingerprint, it) },
+                        onEditChange = { updateEditDebounced(currentWallpaper, it) },
                         onEditCommit = { flushPendingEdit() },
                         onReset = {
                             pendingSaveJob?.cancel()
                             pendingSaveJob = null
-                            pendingSaveKey = null
+                            pendingSaveItem = null
                             pendingSaveEdit = null
                             val reset = EditState()
-                            onEditChange(currentWallpaper.fingerprint, reset)
-                            onEditPersist(currentWallpaper.fingerprint, reset)
+                            onEditChange(currentWallpaper, reset)
+                            onEditPersist(currentWallpaper, reset)
                         },
                     )
                 }

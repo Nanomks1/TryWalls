@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Phase 1.5 — Fast Progressive Scan & Adaptive Overlay Layout
+- Split folder scanning into a fast metadata-only pass (showing the grid
+  immediately with a live discovered count) plus bounded parallel
+  background fingerprinting (4 workers) that pauses automatically while
+  the full-screen sorting viewer is open and computes hashes on demand if
+  an unindexed image is judged/edited first.
+- Fixed the default `5×6` home overlay overflow where the bottom row and
+  dock collided with the position pill and decision bar, using responsive
+  height budgeting (`OverlayLayoutMath` + `BoxWithConstraints`) for both
+  `4×5` and `5×6` grids as well as the lock overlay.
+- Added unit tests covering `OverlayLayoutMath` across screen heights.
+
 ### Phase 1 — Clean Core & Key Fixes
 - Added built-in SQLite storage (zero new runtime dependencies) keyed by
   fast partial file fingerprint (size + head/tail samples, cached via

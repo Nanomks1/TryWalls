@@ -4,10 +4,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import az.pdr.wallaudition.sorting.OverlayMode
@@ -33,7 +34,8 @@ import java.util.Locale
 
 /**
  * Calm default home/lock overlay (widget area, icon grid, dock / clock,
- * shortcuts) for judging a wallpaper inside the app.
+ * shortcuts) for judging a wallpaper inside the app. Uses available-height
+ * budgeting so 4x5, 5x6, and lock overlays never collide with controls.
  */
 @Composable
 fun DefaultOverlay(mode: OverlayMode, gridColumns: Int) {
@@ -46,72 +48,107 @@ fun DefaultOverlay(mode: OverlayMode, gridColumns: Int) {
 
 private val OverlayWhite = Color.White
 private val OverlayScrim = Color.Black.copy(alpha = 0.28f)
-private val IconFill = Color.White.copy(alpha = 0.32f)
-private val IconBorder = Color.White.copy(alpha = 0.55f)
+private val IconFill = Color.White.copy(alpha = 0.30f)
+private val IconBorder = Color.White.copy(alpha = 0.52f)
 
 @Composable
 private fun HomeOverlay(columns: Int) {
     val rows = columns + 1
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .safeDrawingPadding()
             .padding(horizontal = 20.dp),
     ) {
-        Spacer(Modifier.height(56.dp))
-        // Widget area
-        Box(
+        val metrics = remember(maxHeight, columns) {
+            OverlayLayoutMath.homeMetrics(
+                availableHeightDp = maxHeight.value,
+                columns = columns,
+            )
+        }
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(110.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(OverlayScrim)
-                .border(1.dp, IconBorder, RoundedCornerShape(24.dp)),
-        )
-        Spacer(Modifier.height(24.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-            repeat(rows) {
-                Row(
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    repeat(columns) { FakeIcon() }
+                .fillMaxSize()
+                .padding(
+                    top = metrics.topReserveDp.dp,
+                    bottom = metrics.bottomReserveDp.dp,
+                ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            // Widget area
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(metrics.widgetHeightDp.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(OverlayScrim)
+                    .border(1.dp, IconBorder, RoundedCornerShape(22.dp)),
+            )
+            Spacer(Modifier.height(metrics.widgetGapDp.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(metrics.rowSpacingDp.dp)) {
+                repeat(rows) {
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        repeat(columns) {
+                            FakeIcon(
+                                iconSize = metrics.iconSizeDp.dp,
+                                labelGap = metrics.labelGapDp.dp,
+                                labelHeight = metrics.labelHeightDp.dp,
+                                withLabel = true,
+                            )
+                        }
+                    }
                 }
             }
-        }
-        Spacer(Modifier.weight(1f))
-        // Dock
-        Row(
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 96.dp)
-                .clip(RoundedCornerShape(28.dp))
-                .background(OverlayScrim)
-                .padding(vertical = 12.dp),
-        ) {
-            repeat(4) { FakeIcon(withLabel = false) }
+            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.height(metrics.dockGapDp.dp))
+            // Dock
+            Row(
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(OverlayScrim)
+                    .padding(vertical = metrics.dockPaddingVerticalDp.dp),
+            ) {
+                repeat(4) {
+                    FakeIcon(
+                        iconSize = metrics.dockIconSizeDp.dp,
+                        labelGap = 0.dp,
+                        labelHeight = 0.dp,
+                        withLabel = false,
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun FakeIcon(withLabel: Boolean = true) {
+private fun FakeIcon(
+    iconSize: Dp,
+    labelGap: Dp,
+    labelHeight: Dp,
+    withLabel: Boolean,
+) {
+    val corner = (iconSize.value * 0.27f).dp
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             modifier = Modifier
-                .size(52.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .size(iconSize)
+                .clip(RoundedCornerShape(corner))
                 .background(IconFill)
-                .border(1.dp, IconBorder, RoundedCornerShape(14.dp)),
+                .border(1.dp, IconBorder, RoundedCornerShape(corner)),
         )
         if (withLabel) {
-            Spacer(Modifier.height(5.dp))
+            Spacer(Modifier.height(labelGap))
             Box(
                 modifier = Modifier
-                    .size(width = 36.dp, height = 7.dp)
-                    .clip(RoundedCornerShape(4.dp))
+                    .size(width = (iconSize.value * 0.72f).dp, height = labelHeight)
+                    .clip(RoundedCornerShape(3.dp))
                     .background(OverlayWhite.copy(alpha = 0.75f)),
             )
         }
@@ -127,42 +164,48 @@ private fun LockOverlay() {
     val date = remember {
         SimpleDateFormat("EEEE, d MMMM", Locale.getDefault()).format(now)
     }
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .safeDrawingPadding()
             .padding(horizontal = 20.dp),
     ) {
-        Spacer(Modifier.height(72.dp))
-        Text(
-            text = date,
-            color = OverlayWhite,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.Medium,
-        )
-        Text(
-            text = time,
-            color = OverlayWhite,
-            fontSize = 76.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Spacer(Modifier.weight(1f))
-        Row(
-            horizontalArrangement = Arrangement.SpaceBetween,
+        val topSpace = (maxHeight * 0.14f).coerceIn(72.dp, 120.dp)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 28.dp)
-                .padding(bottom = 110.dp),
+                .fillMaxSize()
+                .padding(bottom = OverlayLayoutMath.BOTTOM_RESERVE_DP.dp),
         ) {
-            repeat(2) {
-                Box(
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(CircleShape)
-                        .background(OverlayScrim)
-                        .border(1.dp, IconBorder, CircleShape),
-                )
+            Spacer(Modifier.height(topSpace))
+            Text(
+                text = date,
+                color = OverlayWhite,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = time,
+                color = OverlayWhite,
+                fontSize = 72.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.weight(1f))
+            Row(
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 28.dp, vertical = 12.dp),
+            ) {
+                repeat(2) {
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .background(OverlayScrim)
+                            .border(1.dp, IconBorder, CircleShape),
+                    )
+                }
             }
         }
     }

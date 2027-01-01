@@ -5,6 +5,8 @@
     <string name="library_pick_folder">Pick wallpaper folder</string>
     <string name="library_change_folder">Change folder</string>
     <string name="library_scanning">Scanning your wallpapers…</string>
+    <string name="library_scanning_count">Found %1$d wallpapers…</string>
+    <string name="library_indexing_progress">Indexing %1$d / %2$d</string>
     <string name="library_empty">No images found in that folder.</string>
     <string name="library_count">%1$d wallpapers</string>
     <string name="library_back">Back</string>

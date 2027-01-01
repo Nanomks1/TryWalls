@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -23,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -54,12 +57,13 @@ import az.pdr.wallaudition.sorting.SortingLogic
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private sealed interface LibraryState {
     data object NoFolder : LibraryState
-    data object Scanning : LibraryState
+    data class Scanning(val foundCount: Int) : LibraryState
     data class Ready(val wallpapers: List<Wallpaper>) : LibraryState
     data object Empty : LibraryState
 }
@@ -70,10 +74,18 @@ private data class ViewerSession(
     val filter: LibraryFilter,
 )
 
+private data class IndexingProgress(
+    val done: Int,
+    val total: Int,
+)
+
 /**
- * Library grid backed by SQLite + partial file fingerprints for fast cold
- * starts on large collections (+1,143 images). Opens SortingPagerScreen on a
- * snapshot of the active filter so swiping never jumps to unrelated items.
+ * Library grid using a fast two-stage SAF scan:
+ * 1) Metadata scan shows the grid immediately with a live count.
+ * 2) Bounded parallel fingerprinting runs quietly in the background and
+ *    pauses while the full-screen viewer is open.
+ * Decisions/edits resolve fingerprints via [resolvedFingerprints] so zero
+ * actions are lost even if the user starts sorting immediately.
  */
 @Composable
 fun LibraryScreen() {
@@ -83,15 +95,22 @@ fun LibraryScreen() {
     val editStore = remember { EditStore(context) }
     val scope = rememberCoroutineScope()
 
-    var state by remember { mutableStateOf<LibraryState>(LibraryState.Scanning) }
+    var state by remember { mutableStateOf<LibraryState>(LibraryState.Scanning(0)) }
     var session by remember { mutableStateOf<ViewerSession?>(null) }
     var filter by remember { mutableStateOf(LibraryFilter.ALL) }
     var overlayMode by remember { mutableStateOf(store.overlayMode) }
     var gridColumns by remember { mutableIntStateOf(store.gridColumns) }
     var canUndo by remember { mutableStateOf(false) }
     var onboarded by remember { mutableStateOf(store.onboarded) }
+    var indexingProgress by remember { mutableStateOf<IndexingProgress?>(null) }
+    var scanJob by remember { mutableStateOf<Job?>(null) }
+
+    val resolvedFingerprints = remember { mutableStateMapOf<String, String>() }
     val decisions = remember { mutableStateMapOf<String, Decision>() }
     val edits = remember { mutableStateMapOf<String, EditState>() }
+
+    fun keyOf(wallpaper: Wallpaper): String =
+        resolvedFingerprints[wallpaper.uri.toString()] ?: wallpaper.fingerprint
 
     suspend fun hydrateStores() {
         val (loadedDecisions, loadedEdits, hasUndo) = withContext(Dispatchers.IO) {
@@ -108,30 +127,73 @@ fun LibraryScreen() {
         canUndo = hasUndo
     }
 
+    suspend fun ensureKey(wallpaper: Wallpaper): String {
+        val existing = keyOf(wallpaper)
+        if (existing.isNotEmpty()) return existing
+        val computed = repository.ensureFingerprint(wallpaper)
+        resolvedFingerprints[wallpaper.uri.toString()] = computed
+        return computed
+    }
+
     fun scan(useCacheFirst: Boolean = true) {
         val folder = repository.savedFolder()
         if (folder == null) {
             state = LibraryState.NoFolder
             return
         }
-        scope.launch {
+        scanJob?.cancel()
+        indexingProgress = null
+        scanJob = scope.launch {
             if (useCacheFirst) {
                 val cached = runCatching { repository.loadCached(folder) }.getOrDefault(emptyList())
                 if (cached.isNotEmpty()) {
+                    cached.forEach { if (it.hasFingerprint) resolvedFingerprints[it.uri.toString()] = it.fingerprint }
                     state = LibraryState.Ready(cached)
                 } else {
-                    state = LibraryState.Scanning
+                    state = LibraryState.Scanning(0)
                 }
             } else {
-                state = LibraryState.Scanning
+                resolvedFingerprints.clear()
+                state = LibraryState.Scanning(0)
             }
             hydrateStores()
-            val refreshed = runCatching { repository.scan(folder) }.getOrDefault(emptyList())
-            state = if (refreshed.isEmpty()) LibraryState.Empty else LibraryState.Ready(refreshed)
+            val scanned = runCatching {
+                repository.scanMetadata(folder) { count ->
+                    if (state is LibraryState.Scanning) {
+                        state = LibraryState.Scanning(count)
+                    }
+                }
+            }.getOrDefault(emptyList())
+            scanned.forEach {
+                if (it.hasFingerprint) {
+                    resolvedFingerprints[it.uri.toString()] = it.fingerprint
+                }
+            }
+            state = if (scanned.isEmpty()) LibraryState.Empty else LibraryState.Ready(scanned)
         }
     }
 
     LaunchedEffect(Unit) { scan(useCacheFirst = true) }
+
+    // Background fingerprinting runs only while browsing the library grid;
+    // it pauses automatically when the full-screen sorting viewer is open.
+    val readyState = state as? LibraryState.Ready
+    LaunchedEffect(readyState?.wallpapers, session == null) {
+        if (session != null || readyState == null) return@LaunchedEffect
+        val pending = readyState.wallpapers.filter { keyOf(it).isEmpty() }
+        if (pending.isEmpty()) {
+            indexingProgress = null
+            return@LaunchedEffect
+        }
+        val total = readyState.wallpapers.size
+        val alreadyDone = total - pending.size
+        indexingProgress = IndexingProgress(done = alreadyDone, total = total)
+        repository.computePendingFingerprints(pending) { batch, doneBatch, _ ->
+            resolvedFingerprints.putAll(batch)
+            indexingProgress = IndexingProgress(done = alreadyDone + doneBatch, total = total)
+        }
+        indexingProgress = null
+    }
 
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
@@ -158,6 +220,7 @@ fun LibraryScreen() {
             sessionItems = activeSession.items,
             startIndex = activeSession.startIndex,
             activeFilter = activeSession.filter,
+            keyOf = ::keyOf,
             decisions = decisions,
             edits = edits,
             overlayMode = overlayMode,
@@ -171,40 +234,59 @@ fun LibraryScreen() {
                 gridColumns = it
                 store.gridColumns = it
             },
-            onLastSeenChange = { store.lastSeenFingerprint = it },
+            onLastSeenChange = { wallpaper ->
+                scope.launch {
+                    val key = ensureKey(wallpaper)
+                    store.lastSeenFingerprint = key
+                }
+            },
             onDecide = { wallpaper, decision ->
-                val previous = decisions[wallpaper.fingerprint]
-                decisions[wallpaper.fingerprint] = decision
-                canUndo = true
-                scope.launch(Dispatchers.IO) {
-                    store.pushUndo(wallpaper.fingerprint, previous)
-                    store.saveDecision(wallpaper.fingerprint, decision)
+                scope.launch {
+                    val key = ensureKey(wallpaper)
+                    val previous = decisions[key]
+                    decisions[key] = decision
+                    canUndo = true
+                    withContext(Dispatchers.IO) {
+                        store.pushUndo(key, previous)
+                        store.saveDecision(key, decision)
+                    }
                 }
             },
             onUndo = { onRestored ->
                 scope.launch {
-                    val restoredFingerprint = withContext(Dispatchers.IO) {
+                    val restored = withContext(Dispatchers.IO) {
                         val undone = store.popUndo() ?: return@withContext null
                         store.saveDecision(undone.fingerprint, undone.previous)
                         Triple(undone.fingerprint, undone.previous, store.hasUndo())
                     }
-                    if (restoredFingerprint == null) {
+                    if (restored == null) {
                         canUndo = false
                         onRestored(null)
                     } else {
-                        val (fp, prev, moreUndo) = restoredFingerprint
+                        val (fp, prev, moreUndo) = restored
                         if (prev == null) decisions.remove(fp) else decisions[fp] = prev
                         canUndo = moreUndo
                         onRestored(fp)
                     }
                 }
             },
-            onEditChange = { fingerprint, newEdit ->
-                if (newEdit.isDefault) edits.remove(fingerprint) else edits[fingerprint] = newEdit
+            onEditChange = { wallpaper, newEdit ->
+                val existing = keyOf(wallpaper)
+                if (existing.isNotEmpty()) {
+                    if (newEdit.isDefault) edits.remove(existing) else edits[existing] = newEdit
+                } else {
+                    scope.launch {
+                        val resolved = ensureKey(wallpaper)
+                        if (newEdit.isDefault) edits.remove(resolved) else edits[resolved] = newEdit
+                    }
+                }
             },
-            onEditPersist = { fingerprint, newEdit ->
-                scope.launch(Dispatchers.IO) {
-                    editStore.save(fingerprint, newEdit)
+            onEditPersist = { wallpaper, newEdit ->
+                scope.launch {
+                    val resolved = ensureKey(wallpaper)
+                    withContext(Dispatchers.IO) {
+                        editStore.save(resolved, newEdit)
+                    }
                 }
             },
             onClose = { session = null },
@@ -231,14 +313,18 @@ fun LibraryScreen() {
                 buttonTestTag = "pick_folder_button",
             )
 
-            LibraryState.Scanning -> Box(
+            is LibraryState.Scanning -> Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     CircularProgressIndicator()
                     Text(
-                        text = stringResource(R.string.library_scanning),
+                        text = if (current.foundCount > 0) {
+                            stringResource(R.string.library_scanning_count, current.foundCount)
+                        } else {
+                            stringResource(R.string.library_scanning)
+                        },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 16.dp),
                     )
@@ -254,18 +340,55 @@ fun LibraryScreen() {
 
             is LibraryState.Ready -> {
                 val wallpapers = current.wallpapers
-                val decidedCount = wallpapers.count { decisions.containsKey(it.fingerprint) }
-                Text(
-                    text = stringResource(R.string.library_progress, decidedCount, wallpapers.size),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 16.dp, top = 2.dp, end = 16.dp),
-                )
+                val decidedCount = wallpapers.count {
+                    val key = keyOf(it)
+                    key.isNotEmpty() && decisions.containsKey(key)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, top = 2.dp, end = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.library_progress, decidedCount, wallpapers.size),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    indexingProgress?.let { progress ->
+                        Text(
+                            text = stringResource(
+                                R.string.library_indexing_progress,
+                                progress.done,
+                                progress.total,
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                indexingProgress?.let { progress ->
+                    val fraction = if (progress.total > 0) {
+                        (progress.done.toFloat() / progress.total.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
                 val resumeIndex = SortingLogic.resumeIndex(
                     items = wallpapers,
                     lastSeenKey = store.lastSeenFingerprint,
-                    keyOf = { it.fingerprint },
-                    decisionOf = { decisions[it.fingerprint] },
+                    keyOf = ::keyOf,
+                    decisionOf = { item ->
+                        val key = keyOf(item)
+                        if (key.isEmpty()) null else decisions[key]
+                    },
                 )
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
@@ -306,9 +429,9 @@ fun LibraryScreen() {
                         val count = when (entry) {
                             LibraryFilter.ALL -> wallpapers.size
                             LibraryFilter.UNDECIDED -> wallpapers.size - decidedCount
-                            LibraryFilter.KEEP -> wallpapers.count { decisions[it.fingerprint] == Decision.KEEP }
-                            LibraryFilter.MAYBE -> wallpapers.count { decisions[it.fingerprint] == Decision.MAYBE }
-                            LibraryFilter.REJECT -> wallpapers.count { decisions[it.fingerprint] == Decision.REJECT }
+                            LibraryFilter.KEEP -> wallpapers.count { decisions[keyOf(it)] == Decision.KEEP }
+                            LibraryFilter.MAYBE -> wallpapers.count { decisions[keyOf(it)] == Decision.MAYBE }
+                            LibraryFilter.REJECT -> wallpapers.count { decisions[keyOf(it)] == Decision.REJECT }
                         }
                         FilterChip(
                             selected = filter == entry,
@@ -331,7 +454,10 @@ fun LibraryScreen() {
                 val visible = SortingLogic.filterItems(
                     items = wallpapers,
                     filter = filter,
-                    decisionOf = { decisions[it.fingerprint] },
+                    decisionOf = { item ->
+                        val key = keyOf(item)
+                        if (key.isEmpty()) null else decisions[key]
+                    },
                 )
                 if (visible.isEmpty()) {
                     CenteredMessage(text = stringResource(R.string.library_filter_empty))
@@ -353,6 +479,7 @@ fun LibraryScreen() {
                                     .size(300)
                                     .build()
                             }
+                            val decision = keyOf(wallpaper).takeIf { it.isNotEmpty() }?.let { decisions[it] }
                             Box(
                                 modifier = Modifier
                                     .aspectRatio(0.55f)
@@ -372,16 +499,16 @@ fun LibraryScreen() {
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize(),
                                 )
-                                decisions[wallpaper.fingerprint]?.let { decision ->
+                                decision?.let {
                                     Text(
-                                        text = stringResource(decision.labelRes()),
+                                        text = stringResource(it.labelRes()),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = decision.contentColor(),
+                                        color = it.contentColor(),
                                         modifier = Modifier
                                             .align(Alignment.BottomStart)
                                             .padding(6.dp)
                                             .clip(RoundedCornerShape(6.dp))
-                                            .background(decision.containerColor())
+                                            .background(it.containerColor())
                                             .padding(horizontal = 7.dp, vertical = 3.dp),
                                     )
                                 }

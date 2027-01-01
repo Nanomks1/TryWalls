@@ -19,6 +19,9 @@ import az.pdr.wallaudition.sorting.UndoItem
  * so they survive folder re-picks, renames, and moves. The wallpapers table
  * uses URI as primary key so byte-identical duplicates in the same folder
  * both stay visible for future duplicate detection.
+ *
+ * Rows newly discovered by the fast metadata scan start with an empty
+ * fingerprint ('') and are populated quietly in the background or on demand.
  */
 class WallAuditionDatabase private constructor(
     context: Context,
@@ -188,10 +191,29 @@ class WallAuditionDatabase private constructor(
         }
     }
 
+    fun updateFingerprints(updates: Map<String, String>) {
+        if (updates.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for ((uriString, fingerprint) in updates) {
+                val values = ContentValues().apply {
+                    put("fingerprint", fingerprint)
+                    put("updated_at", now)
+                }
+                db.update("wallpapers", values, "uri = ?", arrayOf(uriString))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun loadDecisions(target: ScreenTarget = ScreenTarget.SHARED): Map<String, Decision> {
         val map = mutableMapOf<String, Decision>()
         readableDatabase.rawQuery(
-            "SELECT fingerprint, decision FROM decisions WHERE target = ?",
+            "SELECT fingerprint, decision FROM decisions WHERE target = ? AND fingerprint != ''",
             arrayOf(target.name),
         ).use { cursor ->
             while (cursor.moveToNext()) {
@@ -210,6 +232,7 @@ class WallAuditionDatabase private constructor(
         decision: Decision?,
         target: ScreenTarget = ScreenTarget.SHARED,
     ) {
+        if (fingerprint.isEmpty()) return
         val db = writableDatabase
         if (decision == null) {
             db.delete(
@@ -236,7 +259,7 @@ class WallAuditionDatabase private constructor(
     fun loadEdits(target: ScreenTarget = ScreenTarget.SHARED): Map<String, EditState> {
         val map = mutableMapOf<String, EditState>()
         readableDatabase.rawQuery(
-            "SELECT fingerprint, scale, offset_x, offset_y, dim, blur FROM edits WHERE target = ?",
+            "SELECT fingerprint, scale, offset_x, offset_y, dim, blur FROM edits WHERE target = ? AND fingerprint != ''",
             arrayOf(target.name),
         ).use { cursor ->
             while (cursor.moveToNext()) {
@@ -263,6 +286,7 @@ class WallAuditionDatabase private constructor(
         rawEdit: EditState,
         target: ScreenTarget = ScreenTarget.SHARED,
     ) {
+        if (fingerprint.isEmpty()) return
         val edit = CropMath.clamp(rawEdit)
         val db = writableDatabase
         if (edit.isDefault) {
@@ -296,6 +320,7 @@ class WallAuditionDatabase private constructor(
         previous: Decision?,
         target: ScreenTarget = ScreenTarget.SHARED,
     ) {
+        if (fingerprint.isEmpty()) return
         val db = writableDatabase
         val values = ContentValues().apply {
             put("fingerprint", fingerprint)

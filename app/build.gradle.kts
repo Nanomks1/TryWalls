@@ -5,8 +5,13 @@ plugins {
 
 android {
     namespace = "az.pdr.trywalls"
-    // Compose 1.12+ requires compileSdk 37 and AGP 9.
-    compileSdk = 37
+    // Compose 1.13 requires compileSdk 37.1 (37 alone means 37.0 and fails
+    // checkReleaseAarMetadata) and AGP 9.
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "az.pdr.trywalls"
@@ -55,4 +60,6 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.material3:material3")
     debugImplementation("androidx.compose.ui:ui-tooling")
+    // Coil 3.7.0 (2026-12-08), local images only: no network artifact.
+    implementation("io.coil-kt.coil3:coil-compose:3.7.0")
 }

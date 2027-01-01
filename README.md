@@ -4,6 +4,10 @@ Try a wallpaper under your real home-screen icons, widgets, and lock-screen
 clock before you set it, so a picture that looks great alone does not clash
 once it is applied.
 
+> **Status: Alpha.** WallAudition is under active development and not yet
+> feature-complete. Expect rough edges and logic bugs; feedback and bug
+> reports are welcome.
+
 ## Features
 
 - Judge candidates from a large personal library in seconds, without
@@ -44,6 +48,9 @@ Built with AI assistance; every build is tested on a real phone.
 
 جرّب الخلفية تحت أيقوناتك وويدجتك الحقيقية وساعة قفل شاشتك قبل تعيينها،
 حتى لا تتصادم صورة جميلة وحدها مع ما فوقها بعد التطبيق.
+
+> **الحالة: ألفا.** التطبيق قيد التطوير النشط وليس مكتمل المزايا بعد.
+> توقّع بعض الحواف الخشنة والأخطاء المنطقية؛ الملاحظات وبلاغات الأعطال مرحّب بها.
 
 فرز سريع (تبقى / ربما / تُرفض) مع تراجع وفلاتر واستئناف، تعديلات أساسية
 لا تمسّ الأصل، تعيين وتصدير ومشاركة، وأزواج نهارية/ليلية كخلفية حية

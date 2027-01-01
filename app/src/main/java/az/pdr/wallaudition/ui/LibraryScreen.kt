@@ -64,10 +64,8 @@ import az.pdr.wallaudition.library.LibraryRepository
 import az.pdr.wallaudition.library.Wallpaper
 import az.pdr.wallaudition.editor.EditState
 import az.pdr.wallaudition.editor.EditStore
-import az.pdr.wallaudition.editor.WallpaperOutput
 import az.pdr.wallaudition.overlay.RealOverlay
 import az.pdr.wallaudition.sorting.Decision
-import az.pdr.wallaudition.sorting.DayNightTag
 import az.pdr.wallaudition.sorting.DecisionStore
 import az.pdr.wallaudition.sorting.OverlayMode
 import coil3.compose.AsyncImage
@@ -80,7 +78,7 @@ private sealed interface LibraryState {
     data object Empty : LibraryState
 }
 
-private enum class LibraryFilter { ALL, UNDECIDED, KEEP, MAYBE, REJECT, DAY, NIGHT }
+private enum class LibraryFilter { ALL, UNDECIDED, KEEP, MAYBE, REJECT }
 
 /**
  * Phase 1 library + phase 2 sorting: pick the folder once, browse a fast
@@ -98,12 +96,8 @@ fun LibraryScreen() {
     var openIndex by remember { mutableStateOf<Int?>(null) }
     var filter by remember { mutableStateOf(LibraryFilter.ALL) }
     var showWizard by remember { mutableStateOf(false) }
-    var showDayNight by remember { mutableStateOf(false) }
     val decisions = remember {
         mutableStateMapOf<String, Decision>().apply { putAll(store.loadDecisions()) }
-    }
-    val tags = remember {
-        mutableStateMapOf<String, DayNightTag>().apply { putAll(store.loadTags()) }
     }
     var onboarded by remember { mutableStateOf(store.onboarded) }
 
@@ -138,7 +132,6 @@ fun LibraryScreen() {
 
     BackHandler(enabled = openIndex != null) { openIndex = null }
     BackHandler(enabled = showWizard) { showWizard = false }
-    BackHandler(enabled = showDayNight) { showDayNight = false }
 
     if (!onboarded) {
         OnboardingScreen(onDone = {
@@ -151,10 +144,6 @@ fun LibraryScreen() {
         RealOverlayWizard(onClose = { showWizard = false })
         return
     }
-    if (showDayNight) {
-        DayNightScreen(onClose = { showDayNight = false })
-        return
-    }
 
     val current = state
     val opened = openIndex
@@ -163,15 +152,6 @@ fun LibraryScreen() {
             wallpapers = current.wallpapers,
             startIndex = opened,
             decisions = decisions,
-            tags = tags,
-            onTag = { wallpaper, tag ->
-                if (tag == null) {
-                    tags.remove(wallpaper.uri.toString())
-                } else {
-                    tags[wallpaper.uri.toString()] = tag
-                }
-                store.saveTag(wallpaper.uri, tag)
-            },
             store = store,
             onDecide = { wallpaper, decision ->
                 if (decision == null) {
@@ -267,14 +247,6 @@ fun LibraryScreen() {
                     }
                     item {
                         AssistChip(
-                            onClick = { showDayNight = true },
-                            label = {
-                                Text(stringResource(R.string.day_night_title))
-                            },
-                        )
-                    }
-                    item {
-                        AssistChip(
                             onClick = { showWizard = true },
                             label = {
                                 Text(stringResource(R.string.real_overlay_title))
@@ -309,14 +281,6 @@ fun LibraryScreen() {
                             LibraryFilter.REJECT -> wallpapers.count {
                                 decisions[it.uri.toString()] == Decision.REJECT
                             }
-                            LibraryFilter.DAY -> wallpapers.count {
-                                val tag = tags[it.uri.toString()]
-                                tag == DayNightTag.DAY || tag == DayNightTag.BOTH
-                            }
-                            LibraryFilter.NIGHT -> wallpapers.count {
-                                val tag = tags[it.uri.toString()]
-                                tag == DayNightTag.NIGHT || tag == DayNightTag.BOTH
-                            }
                         }
                         FilterChip(
                             selected = filter == entry,
@@ -341,14 +305,6 @@ fun LibraryScreen() {
                         LibraryFilter.KEEP -> decision == Decision.KEEP
                         LibraryFilter.MAYBE -> decision == Decision.MAYBE
                         LibraryFilter.REJECT -> decision == Decision.REJECT
-                        LibraryFilter.DAY -> {
-                            val tag = tags[wallpaper.uri.toString()]
-                            tag == DayNightTag.DAY || tag == DayNightTag.BOTH
-                        }
-                        LibraryFilter.NIGHT -> {
-                            val tag = tags[wallpaper.uri.toString()]
-                            tag == DayNightTag.NIGHT || tag == DayNightTag.BOTH
-                        }
                     }
                 }
                 LazyVerticalGrid(
@@ -404,8 +360,6 @@ private fun LibraryFilter.labelRes(): Int = when (this) {
     LibraryFilter.KEEP -> R.string.decision_keep
     LibraryFilter.MAYBE -> R.string.decision_maybe
     LibraryFilter.REJECT -> R.string.decision_reject
-    LibraryFilter.DAY -> R.string.day_night_day
-    LibraryFilter.NIGHT -> R.string.day_night_night
 }
 
 private fun Decision.labelRes(): Int = when (this) {
@@ -456,8 +410,6 @@ private fun SortingPager(
     wallpapers: List<Wallpaper>,
     startIndex: Int,
     decisions: Map<String, Decision>,
-    tags: Map<String, DayNightTag>,
-    onTag: (Wallpaper, DayNightTag?) -> Unit,
     store: DecisionStore,
     onDecide: (Wallpaper, Decision?) -> Unit,
     onClose: () -> Unit,
@@ -475,7 +427,6 @@ private fun SortingPager(
     val editStore = remember { EditStore(storeContext) }
     var editing by remember { mutableStateOf(false) }
     var edit by remember { mutableStateOf(EditState()) }
-    var outputStatus by remember { mutableStateOf<String?>(null) }
 
     // Full-screen means full-screen: hide status/navigation bars while
     // judging so the preview matches the real home/lock screen.
@@ -496,7 +447,6 @@ private fun SortingPager(
     LaunchedEffect(pagerState.currentPage) {
         store.lastSeenUri = wallpapers[pagerState.currentPage].uri.toString()
         edit = editStore.load(wallpapers[pagerState.currentPage].uri)
-        outputStatus = null
     }
 
     fun updateEdit(newEdit: EditState) {
@@ -700,31 +650,7 @@ private fun SortingPager(
             if (editing) {
                 EditPanel(
                     edit = edit,
-                    status = outputStatus,
                     onEdit = { updateEdit(it) },
-                    onSet = { target ->
-                        scope.launch {
-                            val ok = WallpaperOutput.setWallpaper(
-                                storeContext, currentWallpaper.uri, edit, target,
-                            )
-                            outputStatus = if (ok) "set" else "failed"
-                        }
-                    },
-                    onExport = {
-                        scope.launch {
-                            val ok = WallpaperOutput.export(
-                                storeContext, currentWallpaper.uri, edit,
-                            )
-                            outputStatus = if (ok) "exported" else "failed"
-                        }
-                    },
-                    onShare = {
-                        scope.launch {
-                            WallpaperOutput.share(
-                                storeContext, currentWallpaper.uri, edit,
-                            )
-                        }
-                    },
                 )
             }
             Row(
@@ -756,30 +682,6 @@ private fun SortingPager(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(
-                    onClick = {
-                        val currentTag = tags[currentWallpaper.uri.toString()]
-                        val nextTag = when (currentTag) {
-                            null -> DayNightTag.DAY
-                            DayNightTag.DAY -> DayNightTag.NIGHT
-                            DayNightTag.NIGHT -> DayNightTag.BOTH
-                            DayNightTag.BOTH -> null
-                        }
-                        onTag(currentWallpaper, nextTag)
-                    },
-                ) {
-                    Text(
-                        text = stringResource(
-                            when (tags[currentWallpaper.uri.toString()]) {
-                                null -> R.string.tag_none
-                                DayNightTag.DAY -> R.string.tag_day
-                                DayNightTag.NIGHT -> R.string.tag_night
-                                DayNightTag.BOTH -> R.string.tag_both
-                            },
-                        ),
-                        color = Color.White,
-                    )
-                }
                 if (canUndo) {
                     TextButton(onClick = { undo() }) {
                         Text(
@@ -827,11 +729,7 @@ private fun DecisionButton(
 @Composable
 private fun EditPanel(
     edit: EditState,
-    status: String?,
     onEdit: (EditState) -> Unit,
-    onSet: (WallpaperOutput.Target) -> Unit,
-    onExport: () -> Unit,
-    onShare: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -867,46 +765,11 @@ private fun EditPanel(
             onValueChange = { onEdit(edit.copy(blur = it)) },
             valueRange = 0f..1f,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = { onSet(WallpaperOutput.Target.HOME) },
-                modifier = Modifier.weight(1f),
-            ) { Text(stringResource(R.string.editor_set_home)) }
-            Button(
-                onClick = { onSet(WallpaperOutput.Target.LOCK) },
-                modifier = Modifier.weight(1f),
-            ) { Text(stringResource(R.string.editor_set_lock)) }
-            Button(
-                onClick = { onSet(WallpaperOutput.Target.BOTH) },
-                modifier = Modifier.weight(1f),
-            ) { Text(stringResource(R.string.editor_set_both)) }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = onExport, modifier = Modifier.weight(1f)) {
-                Text(stringResource(R.string.editor_export), color = Color.White)
-            }
-            TextButton(onClick = onShare, modifier = Modifier.weight(1f)) {
-                Text(stringResource(R.string.editor_share), color = Color.White)
-            }
-            TextButton(
-                onClick = { onEdit(EditState()) },
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(stringResource(R.string.editor_reset), color = Color.White)
-            }
-        }
-        status?.let {
-            Text(
-                text = stringResource(
-                    when (it) {
-                        "set" -> R.string.editor_status_set
-                        "exported" -> R.string.editor_status_exported
-                        else -> R.string.editor_status_failed
-                    },
-                ),
-                color = Color.White,
-                style = MaterialTheme.typography.bodySmall,
-            )
+        TextButton(
+            onClick = { onEdit(EditState()) },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.editor_reset), color = Color.White)
         }
     }
 }

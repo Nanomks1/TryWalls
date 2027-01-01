@@ -15,8 +15,7 @@ android {
 
     defaultConfig {
         applicationId = "az.pdr.wallaudition"
-        // Android 10+: needed for the live-wallpaper day/night mode and
-        // WallpaperColors dark-text hints (same floor as Dark Mode Live Wallpaper).
+        // Android 10+ floor.
         minSdk = 29
         targetSdk = 37
         versionCode = 1

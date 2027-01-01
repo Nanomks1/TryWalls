@@ -6,11 +6,10 @@ skills/docs and lessons learned building this app.
 ## Structure
 
 - One app module first; packages by feature (library, sorting, overlay,
-  editor, livewallpaper, ui). Split modules only when build time or
-  boundaries demand it.
+  editor, ui). Split modules only when build time or boundaries demand it.
 - Unidirectional state: UI renders state, events go up, one owner per
-  state. No business logic in composables; extraction, decisions, edits,
-  and pairing are plain Kotlin.
+  state. No business logic in composables; extraction, decisions, and
+  preview adjustments are plain Kotlin.
 - Persist small state simply (SharedPreferences/DataStore) until a real
   query need justifies Room. Do not add architecture for its own sake.
 
@@ -27,11 +26,9 @@ skills/docs and lessons learned building this app.
 
 - Folder access via the system picker with persisted permission; no broad
   photo permission, no internet permission.
-- Static wallpaper setting cannot force text color; only the
-  live-wallpaper engine reports WallpaperColors hints (API 31+), and the
-  launcher may still ignore them. Never promise what the platform will
-  not do; OEM lock-screen behavior varies and is stated as such.
-- Originals are read-only. Edits are parameters, rendered on apply/export.
+- The app never changes the wallpaper (owner decision 2027-01-01);
+  judging and sorting only. Never promise what the platform will not do.
+- Originals are read-only. Adjustments are preview parameters only.
 - Learn from other open-source apps' behavior; do not copy their code
   without a deliberate license decision.
 
@@ -50,7 +47,7 @@ skills/docs and lessons learned building this app.
 
 ## Quality gates
 
-- Unit tests for logic (extraction thresholds, decision store, pairing).
+- Unit tests for logic (extraction thresholds, decision store).
 - Screenshot tests for core screens in EN/AR, light/dark, when the UI
   stabilizes.
 - A phase is done when its acceptance check passes on the owner's phone.

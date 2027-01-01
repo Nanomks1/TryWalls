@@ -28,6 +28,9 @@ Project files are the project's memory, not chat history.
   Material 3.
 - Free, no ads, no account, no cloud, no internet permission, minimal
   permissions, originals never modified.
+- Focus (owner decision 2027-01-01): judging and sorting wallpapers under
+  overlays only. The app never changes the wallpaper; applying wallpapers
+  is a possible future feature, noted in the README only.
 - English-first development; Arabic strings land in the same phase as
   their English ones. RTL is designed in from day one (start/end, never
   left/right assumptions), never retrofitted.

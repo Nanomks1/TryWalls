@@ -27,8 +27,7 @@ were kept; web, iOS, and React material was dropped.
   concepts are judged on layout and color, not lettering.
 - **Official Android skills and docs** (android/skills, Android
   Developers) — edge-to-edge, adaptive layouts, Compose performance,
-  testing setup, R8 shrinking, Play policy, live wallpaper and
-  WallpaperColors, document/folder picker.
+  testing setup, R8 shrinking, Play policy, document/folder picker.
 - **Material 3** — tokens, components, motion, accessibility defaults.
 - **Lessons from this project** — recorded in `code.md` as they are
   learned (build versions, compileSdk minor levels, upload workflow).

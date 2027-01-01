@@ -17,17 +17,19 @@ one session without losing place or decisions.
   screenshot-extracted), switchable without losing decisions.
   Home/lock/none toggle always available.
 - Sorting: clear Keep/Maybe/Reject buttons plus optional gestures, undo,
-  progress, filters, resume. Day/night tag and filter.
-- Basic edits only in v1: crop by zoom/pan, dim, blur; per image,
+  progress, filters, resume.
+- Basic preview adjustments only: crop by zoom/pan, dim, blur; per image,
   non-destructive, resettable. Live blur preview where the platform
-  supports it (Android 12+), applied on output everywhere.
-- Output: set home/lock/both, export edited copy, share. Live day/night
-  pair (home/lock × day/night) with forced dark/light text.
+  supports it (Android 12+).
+- Focus (owner decision 2027-01-01): judging and sorting only. The app
+  never changes the wallpaper; applying wallpapers is out of scope for
+  now and noted only as a possible future in the README.
 - Fully free, no ads, no account, no cloud, on-device only.
 
 ## Out of scope
 
-Wallpaper store/downloads, accounts, cloud sync, pro image editor, iOS.
+Wallpaper store/downloads, accounts, cloud sync, pro image editor, iOS,
+and — for now — applying/setting wallpapers in any form.
 
 ## Later, maybe
 
@@ -40,5 +42,4 @@ crops.
 - Full name-conflict check (stores, trademark) still owed before
   publishing; a web search found no exact-name app on 2027-01-01.
 - Extraction halos around translucent widgets, shadows, labels.
-- Live-wallpaper and lock-screen behavior differs by OEM/Android version;
-  tested on one phone so far. A second phone/launcher test is owed.
+- Tested on one phone so far. A second phone/launcher test is owed.

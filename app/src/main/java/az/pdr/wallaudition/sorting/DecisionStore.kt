@@ -7,8 +7,6 @@ enum class Decision { KEEP, MAYBE, REJECT }
 
 enum class OverlayMode { HOME, LOCK, REAL_HOME, REAL_LOCK, NONE }
 
-enum class DayNightTag { DAY, NIGHT, BOTH }
-
 /**
  * Phase 2 persistence: sorting decisions, overlay choice, and resume point.
  * Keyed by image URI so decisions survive rescans and folder re-picks.
@@ -49,22 +47,6 @@ class DecisionStore(context: Context) {
         get() = prefs.getString(KEY_LAST_SEEN, null)
         set(value) = prefs.edit().putString(KEY_LAST_SEEN, value).apply()
 
-    fun loadTags(): Map<String, DayNightTag> =
-        prefs.all.entries.mapNotNull { (key, value) ->
-            if (!key.startsWith(KEY_TAG_PREFIX)) return@mapNotNull null
-            val tag = runCatching {
-                DayNightTag.valueOf(value as String)
-            }.getOrNull() ?: return@mapNotNull null
-            key.removePrefix(KEY_TAG_PREFIX) to tag
-        }.toMap()
-
-    fun saveTag(uri: Uri, tag: DayNightTag?) {
-        val key = KEY_TAG_PREFIX + uri.toString()
-        prefs.edit().apply {
-            if (tag == null) remove(key) else putString(key, tag.name)
-        }.apply()
-    }
-
     var onboarded: Boolean
         get() = prefs.getBoolean(KEY_ONBOARDED, false)
         set(value) = prefs.edit().putBoolean(KEY_ONBOARDED, value).apply()
@@ -74,7 +56,6 @@ class DecisionStore(context: Context) {
         const val KEY_OVERLAY = "overlay_mode"
         const val KEY_GRID_COLUMNS = "grid_columns"
         const val KEY_LAST_SEEN = "last_seen_uri"
-        const val KEY_TAG_PREFIX = "tag:"
         const val KEY_ONBOARDED = "onboarded"
     }
 }

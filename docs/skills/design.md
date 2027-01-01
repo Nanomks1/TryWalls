@@ -21,9 +21,8 @@ adapted to Compose and Material 3. See `README.md` for sources.
 - Semantic tokens only (surface, onSurface, primary), never raw hex in
   composables. Palette changes happen in the theme, nowhere else.
 - UI text meets WCAG AA contrast on its own surfaces, light and dark.
-- Text and icons over a wallpaper must stay readable in both forced modes
-  (dark text / light text); the preview shows the forced mode honestly,
-  never a flattering approximation.
+- Text and icons over a wallpaper must stay readable; the preview shows
+  contrast honestly, never a flattering approximation.
 - Color is never the only signal: decisions also have labels and position.
 
 ## Typography and language (better-typography)
@@ -34,6 +33,7 @@ adapted to Compose and Material 3. See `README.md` for sources.
 - Comfortable sizes, no tiny labels. Decision buttons are large targets.
 - Short, plain UI text in both languages. Name actions by outcome
   (Keep / Maybe / Reject), not by mechanism. No marketing copy in the app.
+- Copy never implies the app applies wallpapers; it judges and sorts only.
 
 ## Layout and touch (better-layout, better-accessibility)
 

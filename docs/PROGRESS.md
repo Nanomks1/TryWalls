@@ -3,10 +3,11 @@
 ## Phases
 0. **Foundation** — repo, project skeleton, rule files, Actions build+sign.
    Acceptance: owner installs the first signed APK; it opens with the app
-   identity in English and Arabic. ← current
+   identity in English and Arabic. Build succeeded; latest-versions/size
+   update delivered, size drop awaiting owner rebuild confirmation.
 1. **Library** — pick wallpaper folder once (system folder picker, no broad
    photo permission), scan ~1000 images, fast grid, full-screen swipe.
-   Acceptance: browsing the owner's real library feels smooth.
+   Acceptance: browsing the owner's real library feels smooth. ← current
 2. **Default overlay + sorting** — home/lock/none, 4×5 and 5×6 grids,
    keep/maybe/reject buttons + optional gestures, undo, filters, resume.
    Acceptance: sort a real batch without losing place or decisions.

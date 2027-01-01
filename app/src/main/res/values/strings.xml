@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">TryWalls</string>
-    <string name="phase0_tagline">Try a wallpaper under your real icons before you set it.</string>
+    <string name="library_no_folder">Pick the folder where your wallpapers live. TryWalls only reads it, and only that folder.</string>
+    <string name="library_pick_folder">Pick wallpaper folder</string>
+    <string name="library_change_folder">Change folder</string>
+    <string name="library_scanning">Scanning your wallpapers…</string>
+    <string name="library_empty">No images found in that folder.</string>
+    <string name="library_count">%1$d wallpapers</string>
+    <string name="library_back">Back</string>
+    <string name="library_position">%1$d / %2$d</string>
 </resources>

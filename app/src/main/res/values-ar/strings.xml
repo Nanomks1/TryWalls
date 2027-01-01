@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">TryWalls</string>
-    <string name="phase0_tagline">جرّب الخلفية تحت أيقوناتك الحقيقية قبل أن تعيّنها.</string>
+    <string name="library_no_folder">اختر المجلد الذي تعيش فيه خلفياتك. يقرأه TryWalls فقط، وذلك المجلد وحده.</string>
+    <string name="library_pick_folder">اختر مجلد الخلفيات</string>
+    <string name="library_change_folder">غيّر المجلد</string>
+    <string name="library_scanning">جارٍ مسح خلفياتك…</string>
+    <string name="library_empty">لم تُوجد صور في ذلك المجلد.</string>
+    <string name="library_count">%1$d خلفية</string>
+    <string name="library_back">رجوع</string>
+    <string name="library_position">%1$d / %2$d</string>
 </resources>

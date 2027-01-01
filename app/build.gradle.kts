@@ -62,4 +62,7 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     // Coil 3.7.0 (2026-12-08), local images only: no network artifact.
     implementation("io.coil-kt.coil3:coil-compose:3.7.0")
+    // Used directly (Dispatchers/withContext/launch); declared explicitly
+    // instead of relying on transitive dependencies.
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
 }

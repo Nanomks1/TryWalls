@@ -1,5 +1,6 @@
 package az.pdr.wallaudition.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -128,6 +129,10 @@ fun LibraryScreen() {
         }
     }
 
+    BackHandler(enabled = openIndex != null) { openIndex = null }
+    BackHandler(enabled = showWizard) { showWizard = false }
+    BackHandler(enabled = showDayNight) { showDayNight = false }
+
     if (!onboarded) {
         OnboardingScreen(onDone = {
             store.onboarded = true
@@ -236,8 +241,20 @@ fun LibraryScreen() {
                 ) {
                     Text(stringResource(R.string.real_overlay_title))
                 }
-                val resumeIndex = wallpapers.indexOfFirst {
+                val lastSeenIndex = wallpapers.indexOfFirst {
                     it.uri.toString() == store.lastSeenUri
+                }
+                // Resume at the first undecided at/after last seen.
+                val resumeIndex = if (lastSeenIndex < 0) {
+                    -1
+                } else {
+                    (0 until wallpapers.size)
+                        .map { (lastSeenIndex + it) % wallpapers.size }
+                        .firstOrNull {
+                            !decisions.containsKey(
+                                wallpapers[it].uri.toString(),
+                            )
+                        } ?: -1
                 }
                 if (resumeIndex >= 0 && decidedCount < wallpapers.size) {
                     TextButton(
@@ -485,6 +502,9 @@ private fun SortingPager(
     ) {
         HorizontalPager(
             state = pagerState,
+            // While editing, drags position the crop; they must not
+            // also swipe to another wallpaper.
+            userScrollEnabled = !editing,
             modifier = Modifier.fillMaxSize(),
         ) { page ->
             val isCurrent = page == pagerState.currentPage

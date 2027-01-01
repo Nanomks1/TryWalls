@@ -45,7 +45,14 @@ class DayNightWallpaperService : WallpaperService() {
 
         override fun onVisibilityChanged(visible: Boolean) {
             this.visible = visible
-            if (visible) draw()
+            if (visible) {
+                // Slot images/text may have changed while hidden.
+                cachedKey = null
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    notifyColorsChanged()
+                }
+                draw()
+            }
         }
 
         override fun onSurfaceChanged(
@@ -82,9 +89,20 @@ class DayNightWallpaperService : WallpaperService() {
             val uri = store.imageFor(lock, night) ?: return null
             val key = "$uri|$lock|$night"
             if (key == cachedKey) return cachedBitmap
+            // Decode downscaled: a full-size photo can OOM the wallpaper
+            // process. 1440 wide is beyond any phone surface need here.
             val bitmap = runCatching {
+                val bounds = BitmapFactory.Options()
+                    .apply { inJustDecodeBounds = true }
                 contentResolver.openInputStream(uri)?.use {
-                    BitmapFactory.decodeStream(it)
+                    BitmapFactory.decodeStream(it, null, bounds)
+                }
+                var sample = 1
+                while (bounds.outWidth / sample > 1440) sample *= 2
+                val options = BitmapFactory.Options()
+                    .apply { inSampleSize = sample }
+                contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, options)
                 }
             }.getOrNull()
             cachedBitmap = bitmap
@@ -135,7 +153,7 @@ class DayNightWallpaperService : WallpaperService() {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) return null
             val store = DayNightStore(this@DayNightWallpaperService)
             val night = isNightMode()
-            val slot = store.slotFor(isLockScreen(), night)
+            val slot = store.effectiveSlot(isLockScreen(), night)
             val bitmap = currentBitmap()
             val base = if (bitmap != null) {
                 WallpaperColors.fromBitmap(bitmap)

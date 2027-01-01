@@ -106,10 +106,11 @@ object WallpaperOutput {
                 val out = context.contentResolver.insert(
                     MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values,
                 ) ?: return@runCatching false
-                context.contentResolver.openOutputStream(out)?.use { stream ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 92, stream)
+                val stream = context.contentResolver.openOutputStream(out)
+                    ?: return@runCatching false
+                stream.use {
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it)
                 }
-                true
             }.getOrDefault(false)
         }
 

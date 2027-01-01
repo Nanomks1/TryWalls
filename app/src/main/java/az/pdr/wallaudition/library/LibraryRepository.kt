@@ -36,9 +36,11 @@ class LibraryRepository(private val context: Context) {
         val rootId = DocumentsContract.getTreeDocumentId(folder)
         val found = mutableListOf<Wallpaper>()
         val stack = ArrayDeque<String>()
+        val visited = mutableSetOf<String>()
         stack.add(rootId)
         while (stack.isNotEmpty()) {
             val parentId = stack.removeLast()
+            if (!visited.add(parentId)) continue
             val childrenUri =
                 DocumentsContract.buildChildDocumentsUriUsingTree(folder, parentId)
             context.contentResolver.query(
@@ -58,7 +60,10 @@ class LibraryRepository(private val context: Context) {
                     val mime = cursor.getString(2) ?: continue
                     when {
                         mime == DocumentsContract.Document.MIME_TYPE_DIR -> stack.add(id)
-                        mime.startsWith("image/") -> found.add(
+                        // SVG/virtual docs pass image/* but cannot be
+                        // decoded by Coil/BitmapFactory; skip them.
+                        mime.startsWith("image/") &&
+                            mime != "image/svg+xml" -> found.add(
                             Wallpaper(
                                 uri = DocumentsContract.buildDocumentUriUsingTree(folder, id),
                                 name = name,

@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "TryWalls"
+rootProject.name = "WallAudition"
 include(":app")

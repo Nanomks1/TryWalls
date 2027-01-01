@@ -53,11 +53,16 @@ object RealOverlay {
                     MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                     values,
                 ) ?: return@runCatching false
-                context.contentResolver.openOutputStream(uri)?.use { out ->
+                val stream = context.contentResolver.openOutputStream(uri)
+                if (stream == null) {
+                    bitmap.recycle()
+                    return@runCatching false
+                }
+                val ok = stream.use { out ->
                     bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
                 }
                 bitmap.recycle()
-                true
+                ok
             }.getOrDefault(false)
         }
 

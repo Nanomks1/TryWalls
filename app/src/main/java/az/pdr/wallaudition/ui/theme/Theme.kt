@@ -20,6 +20,7 @@ private val Accent = Color(0xFF8FAE6B)
 
 private val DarkColors = darkColorScheme(
     primary = Accent,
+    onPrimary = Color(0xFF101210),
     background = Color(0xFF101210),
     surface = Color(0xFF1A1C1A),
     onBackground = Color(0xFFE8EAE6),
@@ -28,6 +29,7 @@ private val DarkColors = darkColorScheme(
 
 private val LightColors = lightColorScheme(
     primary = Color(0xFF4C6B34),
+    onPrimary = Color(0xFFFFFFFF),
     background = Color(0xFFF4F5F2),
     surface = Color(0xFFFFFFFF),
     onBackground = Color(0xFF1A1C1A),

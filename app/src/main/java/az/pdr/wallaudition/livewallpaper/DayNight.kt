@@ -45,15 +45,20 @@ class DayNightStore(private val context: Context) {
     }
 
     /** Falls back across slots so a partial pair still shows something sane. */
-    fun imageFor(isLock: Boolean, isNight: Boolean): Uri? {
+    /** The slot actually shown, after fallback across a partial pair. */
+    fun effectiveSlot(isLock: Boolean, isNight: Boolean): Slot {
         val order = listOf(
             slotFor(isLock, isNight),
             slotFor(isLock, !isNight),
             slotFor(!isLock, isNight),
             slotFor(!isLock, !isNight),
         )
-        return order.firstNotNullOfOrNull { image(it) }
+        return order.firstOrNull { image(it) != null }
+            ?: slotFor(isLock, isNight)
     }
+
+    fun imageFor(isLock: Boolean, isNight: Boolean): Uri? =
+        image(effectiveSlot(isLock, isNight))
 
     fun isComplete(): Boolean = Slot.entries.all { image(it) != null }
 }

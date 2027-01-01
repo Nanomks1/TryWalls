@@ -240,6 +240,27 @@ fun LibraryScreen() {
     if (pendingLiveSetup != null) {
         LiveSessionSetupScreen(
             itemCount = pendingLiveSetup.items.size,
+            onPreparePreview = {
+                liveController.preparePreview(
+                    items = pendingLiveSetup.items,
+                    startIndex = pendingLiveSetup.startIndex,
+                    filter = pendingLiveSetup.filter,
+                    initialDecisions = decisions.toMap(),
+                    initialFingerprints = resolvedFingerprints.toMap(),
+                    hasUndo = canUndo,
+                )
+            },
+            onBeforeWallpaperChooser = {
+                liveController.preparePreview(
+                    items = pendingLiveSetup.items,
+                    startIndex = pendingLiveSetup.startIndex,
+                    filter = pendingLiveSetup.filter,
+                    initialDecisions = decisions.toMap(),
+                    initialFingerprints = resolvedFingerprints.toMap(),
+                    hasUndo = canUndo,
+                )
+                liveController.markAwaitingWallpaperApply()
+            },
             onStartSession = {
                 liveController.startSession(
                     items = pendingLiveSetup.items,

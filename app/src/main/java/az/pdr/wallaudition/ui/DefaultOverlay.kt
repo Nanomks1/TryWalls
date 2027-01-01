@@ -38,11 +38,15 @@ import java.util.Locale
  * budgeting so 4x5, 5x6, and lock overlays never collide with controls.
  */
 @Composable
-fun DefaultOverlay(mode: OverlayMode, gridColumns: Int) {
+fun DefaultOverlay(
+    mode: OverlayMode,
+    gridColumns: Int,
+    bottomReserveDp: Float = OverlayLayoutMath.BOTTOM_RESERVE_DP,
+) {
     when (mode) {
         OverlayMode.NONE -> Unit
-        OverlayMode.HOME -> HomeOverlay(gridColumns)
-        OverlayMode.LOCK -> LockOverlay()
+        OverlayMode.HOME -> HomeOverlay(gridColumns, bottomReserveDp)
+        OverlayMode.LOCK -> LockOverlay(bottomReserveDp)
     }
 }
 
@@ -52,7 +56,7 @@ private val IconFill = Color.White.copy(alpha = 0.30f)
 private val IconBorder = Color.White.copy(alpha = 0.52f)
 
 @Composable
-private fun HomeOverlay(columns: Int) {
+private fun HomeOverlay(columns: Int, bottomReserveDp: Float) {
     val rows = columns + 1
     BoxWithConstraints(
         modifier = Modifier
@@ -60,10 +64,11 @@ private fun HomeOverlay(columns: Int) {
             .safeDrawingPadding()
             .padding(horizontal = 20.dp),
     ) {
-        val metrics = remember(maxHeight, columns) {
+        val metrics = remember(maxHeight, columns, bottomReserveDp) {
             OverlayLayoutMath.homeMetrics(
                 availableHeightDp = maxHeight.value,
                 columns = columns,
+                bottomReserveDp = bottomReserveDp,
             )
         }
         Column(
@@ -156,7 +161,7 @@ private fun FakeIcon(
 }
 
 @Composable
-private fun LockOverlay() {
+private fun LockOverlay(bottomReserveDp: Float) {
     val now = remember { Date() }
     val time = remember {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(now)
@@ -175,7 +180,7 @@ private fun LockOverlay() {
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(bottom = OverlayLayoutMath.BOTTOM_RESERVE_DP.dp),
+                .padding(bottom = bottomReserveDp.coerceAtLeast(OverlayLayoutMath.BOTTOM_RESERVE_DP).dp),
         ) {
             Spacer(Modifier.height(topSpace))
             Text(

@@ -44,7 +44,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -97,8 +99,10 @@ internal fun SortingPagerScreen(
         initialPage = safeStart,
         pageCount = { sessionItems.size },
     )
+    val density = LocalDensity.current
     var editing by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
+    var bottomReserveDp by remember { mutableStateOf(OverlayLayoutMath.BOTTOM_RESERVE_DP) }
     var pendingSaveJob by remember { mutableStateOf<Job?>(null) }
     var pendingSaveItem by remember { mutableStateOf<Wallpaper?>(null) }
     var pendingSaveEdit by remember { mutableStateOf<EditState?>(null) }
@@ -296,7 +300,11 @@ internal fun SortingPagerScreen(
                             .background(Color.Black.copy(alpha = pageEdit.dim)),
                     )
                 }
-                DefaultOverlay(mode = overlayMode, gridColumns = gridColumns)
+                DefaultOverlay(
+                    mode = overlayMode,
+                    gridColumns = gridColumns,
+                    bottomReserveDp = bottomReserveDp,
+                )
             }
         }
 
@@ -379,6 +387,14 @@ internal fun SortingPagerScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .safeDrawingPadding()
+                    .onSizeChanged { intSize ->
+                        if (!editing && intSize.height > 0) {
+                            val measured = with(density) { intSize.height.toDp().value } + 12f
+                            if (measured > bottomReserveDp) {
+                                bottomReserveDp = measured
+                            }
+                        }
+                    }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
                 Text(

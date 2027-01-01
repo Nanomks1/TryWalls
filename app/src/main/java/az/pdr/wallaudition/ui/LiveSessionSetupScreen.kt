@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,12 +50,20 @@ import az.pdr.wallaudition.live.LivePermissions
 @Composable
 internal fun LiveSessionSetupScreen(
     itemCount: Int,
+    onPreparePreview: () -> Unit,
+    onBeforeWallpaperChooser: () -> Unit,
     onStartSession: () -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var status by remember { mutableStateOf(LivePermissions.status(context)) }
+
+    // Push the active filter image into the engine immediately so the system
+    // wallpaper preview displays a real photo instead of a blank screen.
+    LaunchedEffect(Unit) {
+        onPreparePreview()
+    }
 
     // Refresh granted states whenever returning from system Settings or chooser.
     DisposableEffect(lifecycleOwner) {
@@ -116,6 +125,27 @@ internal fun LiveSessionSetupScreen(
             grantedLabel = stringResource(R.string.live_step_ready),
             testTag = "live_step_overlay_button",
             onAction = { LivePermissions.openOverlaySettings(context) },
+            extraContent = if (!status.overlayGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = stringResource(R.string.live_restricted_settings_tip),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(
+                            onClick = { LivePermissions.openAppBatterySettings(context) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("live_open_app_info_button"),
+                        ) {
+                            Text(stringResource(R.string.live_open_app_info))
+                        }
+                    }
+                }
+            } else {
+                null
+            },
         )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -139,7 +169,10 @@ internal fun LiveSessionSetupScreen(
             actionLabel = stringResource(R.string.live_step_set_wallpaper),
             grantedLabel = stringResource(R.string.live_step_ready),
             testTag = "live_step_wallpaper_button",
-            onAction = { LivePermissions.openLiveWallpaperChooser(context) },
+            onAction = {
+                onBeforeWallpaperChooser()
+                LivePermissions.openLiveWallpaperChooser(context)
+            },
         )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -216,6 +249,7 @@ private fun SetupStepCard(
     grantedLabel: String,
     testTag: String,
     onAction: () -> Unit,
+    extraContent: (@Composable () -> Unit)? = null,
 ) {
     Card(
         shape = RoundedCornerShape(14.dp),
@@ -266,6 +300,7 @@ private fun SetupStepCard(
                     Text(actionLabel)
                 }
             }
+            extraContent?.invoke()
         }
     }
 }

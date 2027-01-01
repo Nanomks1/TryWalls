@@ -72,4 +72,8 @@
     <string name="live_notif_channel_name">Live audition session</string>
     <string name="live_notif_channel_desc">Silent controls to switch wallpapers on the lock screen and stop the session.</string>
     <string name="live_notif_title">WallAudition · %1$d / %2$d</string>
+    <string name="live_restricted_settings_tip">Sideloaded app tip (Android 13+): if the toggle is blocked, tap App info below → ⋮ (top menu) → Allow restricted settings, then return and enable it.</string>
+    <string name="live_open_app_info">App info</string>
+    <string name="live_engine_empty_hint">Open WallAudition and tap Live session to pick a wallpaper folder.</string>
+    <string name="live_engine_decode_error">Could not load this image. Try Next or reopen WallAudition.</string>
 </resources>

@@ -72,4 +72,8 @@
     <string name="live_notif_channel_name">جلسة المعاينة الحية</string>
     <string name="live_notif_channel_desc">أزرار صامتة لتبديل الخلفيات على شاشة القفل وإنهاء الجلسة.</string>
     <string name="live_notif_title">WallAudition · %1$d / %2$d</string>
+    <string name="live_restricted_settings_tip">ملاحظة للتثبيت من خارج المتجر (أندرويد 13+): إن منعك النظام من التفعيل، اضغط «معلومات التطبيق» بالأسفل ← الثلاث نقاط بالأعلى ← السماح بالإعدادات المقيّدة، ثم عُد وفعّل الصلاحية.</string>
+    <string name="live_open_app_info">معلومات التطبيق</string>
+    <string name="live_engine_empty_hint">افتح WallAudition واضغط «جلسة حية» لبدء معاينة خلفياتك.</string>
+    <string name="live_engine_decode_error">تعذّر تحميل هذه الصورة. جرّب التالية أو افتح WallAudition.</string>
 </resources>

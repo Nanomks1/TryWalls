@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Phase 2.1 — Real-Phone Fixes (Preview, Restricted Settings & Dock Spacing)
+- Preloaded and persisted the active filter's wallpaper URI before opening
+  the system live wallpaper chooser so the preview and Home screen display
+  a real photo immediately instead of a blank dark screen (even if the user
+  presses Home directly after applying the wallpaper), with hydration from
+  SQLite on process restart and a calm on-canvas fallback message.
+- Added an Android 13+ sideloading tip explaining **App info → ⋮ → Allow
+  restricted settings** right inside Step 1 with a direct App info button.
+- Fixed the `5×6` Dock and `10 / 1143` pill overlap inside the app by
+  increasing default bottom reserve (`184dp`) and measuring the actual
+  rendered bottom control bar height dynamically (including Undo and font
+  scaling) for both Home and Lock overlays.
+
 ### Phase 2 — Live Wallpaper & Floating Session Bar
 - Added `WallAuditionWallpaperService` rendering candidates strictly at
   surface size (EXIF-aware, preview-safe) with **Fixed** (default) and

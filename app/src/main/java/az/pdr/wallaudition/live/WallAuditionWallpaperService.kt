@@ -2,11 +2,18 @@ package az.pdr.wallaudition.live
 
 import android.app.WallpaperColors
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.net.Uri
 import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import android.view.SurfaceHolder
+import androidx.core.content.res.ResourcesCompat
+import az.pdr.wallaudition.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -21,8 +28,9 @@ import kotlinx.coroutines.withContext
 /**
  * Lightweight live wallpaper engine that renders the current audition
  * candidate behind real launcher icons, widgets, and clock.
+ * - Hydrates cached wallpapers from SQLite/SharedPreferences if needed so
+ *   the system preview and launcher never show an unexplained black screen.
  * - Decodes strictly to surface dimensions (zero full-size RAM waste).
- * - Works cleanly inside the system live-wallpaper preview as well.
  * - Honors FAST mode (no color recomputation flicker) and HONEST mode
  *   (throttled to >= 1.1s to obey Android's 1-second limit).
  */
@@ -42,6 +50,7 @@ class WallAuditionWallpaperService : WallpaperService() {
 
         private var cachedBitmap: Bitmap? = null
         private var cachedUri: Uri? = null
+        private var decodeFailed: Boolean = false
         private var surfaceWidth: Int = 0
         private var surfaceHeight: Int = 0
         private var currentXOffset: Float = 0.5f
@@ -49,10 +58,19 @@ class WallAuditionWallpaperService : WallpaperService() {
         private var currentColorMode: ColorUpdateMode = ColorUpdateMode.FAST
         private var visible: Boolean = false
 
-        private val emptyBgColor = Color.rgb(0x10, 0x12, 0x10)
+        private val emptyBgColor = Color.rgb(0x1B, 0x20, 0x19)
+        private val accentBgColor = Color.rgb(0x28, 0x31, 0x23)
+        private val fallbackTextColor = Color.rgb(0xF0, 0xF2, 0xEE)
+        private val fallbackSubColor = Color.rgb(0xC2, 0xCC, 0xB8)
+        private val fontMedium by lazy {
+            runCatching {
+                ResourcesCompat.getFont(applicationContext, R.font.ibm_plex_sans_arabic_medium)
+            }.getOrNull()
+        }
 
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             super.onCreate(surfaceHolder)
+            controller.ensureHydratedFromDisk()
             startObserving()
         }
 
@@ -65,8 +83,18 @@ class WallAuditionWallpaperService : WallpaperService() {
             super.onSurfaceChanged(holder, format, width, height)
             surfaceWidth = width
             surfaceHeight = height
-            val current = controller.state.value.currentWallpaper?.uri
+            val current = controller.state.value.displayUri
             if (current != null && (cachedBitmap == null || cachedUri != current)) {
+                loadAndDraw(current)
+            } else {
+                drawCurrentFrame()
+            }
+        }
+
+        override fun onSurfaceRedrawNeeded(holder: SurfaceHolder) {
+            super.onSurfaceRedrawNeeded(holder)
+            val current = controller.state.value.displayUri
+            if (current != null && cachedBitmap == null) {
                 loadAndDraw(current)
             } else {
                 drawCurrentFrame()
@@ -76,10 +104,14 @@ class WallAuditionWallpaperService : WallpaperService() {
         override fun onVisibilityChanged(visible: Boolean) {
             this.visible = visible
             if (visible) {
+                controller.ensureHydratedFromDisk()
+                if (!isPreview) {
+                    controller.activateFromWallpaperServiceIfReady()
+                }
                 val state = controller.state.value
                 currentScrollMode = state.scrollMode
                 currentColorMode = state.colorMode
-                val targetUri = state.currentWallpaper?.uri
+                val targetUri = state.displayUri
                 if (targetUri != cachedUri || (targetUri != null && cachedBitmap == null)) {
                     loadAndDraw(targetUri)
                 } else {
@@ -127,7 +159,7 @@ class WallAuditionWallpaperService : WallpaperService() {
             observeJob?.cancel()
             observeJob = engineScope.launch {
                 controller.state
-                    .map { Triple(it.currentWallpaper?.uri, it.scrollMode, it.colorMode) }
+                    .map { Triple(it.displayUri, it.scrollMode, it.colorMode) }
                     .distinctUntilChanged()
                     .collect { (uri, scrollMode, colorMode) ->
                         val scrollChanged = scrollMode != currentScrollMode
@@ -135,7 +167,7 @@ class WallAuditionWallpaperService : WallpaperService() {
                         currentScrollMode = scrollMode
                         currentColorMode = colorMode
 
-                        if (uri != cachedUri) {
+                        if (uri != cachedUri || (uri != null && cachedBitmap == null)) {
                             loadAndDraw(uri)
                         } else if (scrollChanged) {
                             drawCurrentFrame()
@@ -154,6 +186,7 @@ class WallAuditionWallpaperService : WallpaperService() {
                     cachedBitmap?.recycle()
                     cachedBitmap = null
                     cachedUri = null
+                    decodeFailed = false
                 }
                 drawCurrentFrame()
                 return
@@ -175,6 +208,7 @@ class WallAuditionWallpaperService : WallpaperService() {
                     val previous = cachedBitmap
                     cachedBitmap = decoded
                     cachedUri = uri
+                    decodeFailed = (decoded == null)
                     if (previous != null && previous !== decoded) {
                         previous.recycle()
                     }
@@ -188,11 +222,11 @@ class WallAuditionWallpaperService : WallpaperService() {
 
         private fun drawCurrentFrame() {
             val holder = surfaceHolder ?: return
-            var canvas = null as android.graphics.Canvas?
+            var canvas: Canvas? = null
             try {
                 canvas = holder.lockCanvas() ?: return
                 canvas.drawColor(emptyBgColor)
-                synchronized(bitmapLock) {
+                val drewBitmap = synchronized(bitmapLock) {
                     val bmp = cachedBitmap
                     if (bmp != null && !bmp.isRecycled) {
                         WallpaperBitmapDecoder.drawBitmap(
@@ -203,7 +237,20 @@ class WallAuditionWallpaperService : WallpaperService() {
                             scrollMode = currentScrollMode,
                             xOffset = currentXOffset,
                         )
+                        true
+                    } else {
+                        false
                     }
+                }
+                if (!drewBitmap) {
+                    drawStatusFallback(
+                        canvas = canvas,
+                        message = if (decodeFailed) {
+                            getString(R.string.live_engine_decode_error)
+                        } else {
+                            getString(R.string.live_engine_empty_hint)
+                        },
+                    )
                 }
             } catch (_: IllegalArgumentException) {
                 // Surface may tear down while rotating or exiting preview.
@@ -212,6 +259,39 @@ class WallAuditionWallpaperService : WallpaperService() {
                     runCatching { holder.unlockCanvasAndPost(canvas) }
                 }
             }
+        }
+
+        private fun drawStatusFallback(canvas: Canvas, message: String) {
+            val w = canvas.width.toFloat()
+            val h = canvas.height.toFloat()
+            val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = accentBgColor
+            }
+            canvas.drawCircle(w * 0.5f, h * 0.45f, w.coerceAtMost(h) * 0.42f, bandPaint)
+
+            val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = fallbackTextColor
+                textSize = resources.displayMetrics.scaledDensity * 22f
+                typeface = fontMedium
+                textAlign = Paint.Align.CENTER
+            }
+            canvas.drawText(getString(R.string.app_name), w * 0.5f, h * 0.46f, titlePaint)
+
+            val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = fallbackSubColor
+                textSize = resources.displayMetrics.scaledDensity * 15f
+                typeface = fontMedium
+            }
+            val textWidth = (w * 0.72f).toInt().coerceAtLeast(100)
+            val layout = StaticLayout.Builder
+                .obtain(message, 0, message.length, bodyPaint, textWidth)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setLineSpacing(6f, 1f)
+                .build()
+            canvas.save()
+            canvas.translate((w - textWidth) * 0.5f, h * 0.50f)
+            layout.draw(canvas)
+            canvas.restore()
         }
 
         private fun scheduleHonestColorUpdate() {
@@ -229,3 +309,4 @@ class WallAuditionWallpaperService : WallpaperService() {
         }
     }
 }
+

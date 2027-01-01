@@ -5,9 +5,11 @@
 ### Phase 2.2 — Honest Color Default & Floating Bar Customization
 - Switched default live-wallpaper color mode from `Fast` to **`Honest`**
   (migrated via `color_mode_v2` while keeping the `Fast` toggle).
-- Added top-strip luminance analysis (`WallpaperColorsMath`) inside
-  `onComputeColors()` on Android 12+ so bright skies/foggy tops over darker
-  foregrounds reliably set `HINT_SUPPORTS_DARK_TEXT` (with hysteresis).
+- Kept `Honest` mode 100% faithful to native Android behavior by using
+  untouched `WallpaperColors.fromBitmap()` (removed the experimental
+  top-strip dark-text override so auditioning never misleads users who
+  apply a winner manually; deferred optional top-strip tuning to Phase 5
+  Day/Night permanent live wallpaper mode).
 - Added inline floating bar customization drawer (`⚙`): **Opacity slider
   (30%–100%)**, **Size presets (Compact / Normal / Large)**, **1-row / 2-row
   mode**, **optional haptics**, **3-second Peek**, and persistent bar

@@ -29,14 +29,17 @@ import kotlin.math.roundToInt
 @Composable
 internal fun EditPanel(
     edit: EditState,
+    isInherited: Boolean = false,
     onEditChange: (EditState) -> Unit,
     onEditCommit: () -> Unit,
     onReset: () -> Unit,
 ) {
     val palette = MaterialTheme.decisionPalette
-    val dimPercent = ((edit.dim / CropMath.MAX_DIM) * 100f).roundToInt()
+    val dimPercent = (edit.dim * 100f).roundToInt().coerceIn(0, 80)
     val blurPercent = ((edit.blur / CropMath.MAX_BLUR) * 100f).roundToInt()
     val isSoftwareBlur = Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+    val zoomed = edit.scale > 1.01f
+    val maxOffset = CropMath.maxOffsetFraction(edit.scale).coerceAtLeast(0.001f)
 
     Column(
         modifier = Modifier
@@ -45,25 +48,40 @@ internal fun EditPanel(
             .clip(RoundedCornerShape(16.dp))
             .background(palette.overlayPanel)
             .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Text(
-            text = stringResource(R.string.editor_hint),
-            color = palette.onOverlay,
-            style = MaterialTheme.typography.bodySmall,
-        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = stringResource(R.string.editor_dim),
+                text = stringResource(R.string.editor_hint),
                 color = palette.onOverlay,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f),
             )
+            if (isInherited) {
+                Text(
+                    text = stringResource(R.string.target_inherited_badge),
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier
+                        .padding(start = 8.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(stringResource(R.string.editor_dim), color = palette.onOverlay, style = MaterialTheme.typography.labelMedium)
             Text(
-                text = stringResource(R.string.editor_percent, dimPercent),
+                stringResource(R.string.editor_percent, dimPercent),
                 color = palette.onOverlay.copy(alpha = 0.85f),
                 style = MaterialTheme.typography.labelMedium,
             )
@@ -80,13 +98,9 @@ internal fun EditPanel(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Text(stringResource(R.string.editor_blur), color = palette.onOverlay, style = MaterialTheme.typography.labelMedium)
             Text(
-                text = stringResource(R.string.editor_blur),
-                color = palette.onOverlay,
-                style = MaterialTheme.typography.labelMedium,
-            )
-            Text(
-                text = stringResource(R.string.editor_percent, blurPercent),
+                stringResource(R.string.editor_percent, blurPercent),
                 color = palette.onOverlay.copy(alpha = 0.85f),
                 style = MaterialTheme.typography.labelMedium,
             )
@@ -105,6 +119,55 @@ internal fun EditPanel(
             valueRange = 0f..CropMath.MAX_BLUR,
             modifier = Modifier.testTag("editor_blur_slider"),
         )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(stringResource(R.string.editor_zoom), color = palette.onOverlay, style = MaterialTheme.typography.labelMedium)
+            Text(
+                text = "${"%.1f".format(edit.scale)}×",
+                color = palette.onOverlay.copy(alpha = 0.85f),
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
+        Slider(
+            value = edit.scale.coerceIn(1f, 3f),
+            onValueChange = { onEditChange(CropMath.clamp(edit.copy(scale = it))) },
+            onValueChangeFinished = onEditCommit,
+            valueRange = 1f..3f,
+            modifier = Modifier.testTag("editor_zoom_slider"),
+        )
+        if (zoomed) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(stringResource(R.string.editor_pan_x), color = palette.onOverlay, style = MaterialTheme.typography.labelSmall)
+                Slider(
+                    value = edit.offsetX.coerceIn(-maxOffset, maxOffset),
+                    onValueChange = { onEditChange(CropMath.clamp(edit.copy(offsetX = it))) },
+                    onValueChangeFinished = onEditCommit,
+                    valueRange = -maxOffset..maxOffset,
+                    modifier = Modifier.weight(1f).testTag("editor_pan_x_slider"),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(stringResource(R.string.editor_pan_y), color = palette.onOverlay, style = MaterialTheme.typography.labelSmall)
+                Slider(
+                    value = edit.offsetY.coerceIn(-maxOffset, maxOffset),
+                    onValueChange = { onEditChange(CropMath.clamp(edit.copy(offsetY = it))) },
+                    onValueChangeFinished = onEditCommit,
+                    valueRange = -maxOffset..maxOffset,
+                    modifier = Modifier.weight(1f).testTag("editor_pan_y_slider"),
+                )
+            }
+        }
         TextButton(
             onClick = onReset,
             modifier = Modifier

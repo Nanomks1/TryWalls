@@ -7,11 +7,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 
 @Composable
-fun WallAuditionApp() {
+fun WallAuditionApp(
+    deepLinkNonce: Int = 0,
+    openSettingsRequest: Boolean = false,
+    openTagsRequest: Boolean = false,
+    onDeepLinkConsumed: () -> Unit = {},
+) {
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
     ) {
-        LibraryScreen()
+        LibraryScreen(
+            deepLinkNonce = deepLinkNonce,
+            openSettingsRequest = openSettingsRequest,
+            openTagsRequest = openTagsRequest,
+            onDeepLinkConsumed = onDeepLinkConsumed,
+        )
     }
 }

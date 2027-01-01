@@ -62,7 +62,11 @@ import az.pdr.wallaudition.library.Wallpaper
 import az.pdr.wallaudition.sorting.Decision
 import az.pdr.wallaudition.sorting.LibraryFilter
 import az.pdr.wallaudition.sorting.OverlayMode
+import az.pdr.wallaudition.sorting.ScreenTarget
 import az.pdr.wallaudition.sorting.SortingLogic
+import az.pdr.wallaudition.sorting.TargetRules
+import az.pdr.wallaudition.tags.TagLabelHelper
+import az.pdr.wallaudition.tags.WallpaperTag
 import az.pdr.wallaudition.ui.theme.decisionPalette
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
@@ -76,9 +80,14 @@ internal fun SortingPagerScreen(
     sessionItems: List<Wallpaper>,
     startIndex: Int,
     activeFilter: LibraryFilter,
+    target: ScreenTarget,
     keyOf: (Wallpaper) -> String,
-    decisions: Map<String, Decision>,
-    edits: Map<String, EditState>,
+    sharedDecisions: Map<String, Decision>,
+    targetDecisions: Map<String, Decision>,
+    sharedEdits: Map<String, EditState>,
+    targetEdits: Map<String, EditState>,
+    tags: List<WallpaperTag>,
+    wallpaperTags: Map<String, Set<String>>,
     overlayMode: OverlayMode,
     gridColumns: Int,
     canUndo: Boolean,
@@ -89,6 +98,8 @@ internal fun SortingPagerScreen(
     onUndo: ((String?) -> Unit) -> Unit,
     onEditChange: (Wallpaper, EditState) -> Unit,
     onEditPersist: (Wallpaper, EditState) -> Unit,
+    onToggleTag: (Wallpaper, String) -> Unit,
+    onCreateTag: (String, Wallpaper) -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -101,11 +112,26 @@ internal fun SortingPagerScreen(
     )
     val density = LocalDensity.current
     var editing by remember { mutableStateOf(false) }
+    var showTagPicker by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var bottomReserveDp by remember { mutableStateOf(OverlayLayoutMath.BOTTOM_RESERVE_DP) }
     var pendingSaveJob by remember { mutableStateOf<Job?>(null) }
     var pendingSaveItem by remember { mutableStateOf<Wallpaper?>(null) }
     var pendingSaveEdit by remember { mutableStateOf<EditState?>(null) }
+
+    fun resolvedDecisionOf(wallpaper: Wallpaper) = TargetRules.resolveDecision(
+        fingerprint = keyOf(wallpaper),
+        target = target,
+        targetDecisions = targetDecisions,
+        sharedDecisions = sharedDecisions,
+    )
+
+    fun resolvedEditOf(wallpaper: Wallpaper) = TargetRules.resolveEdit(
+        fingerprint = keyOf(wallpaper),
+        target = target,
+        targetEdits = targetEdits,
+        sharedEdits = sharedEdits,
+    )
 
     fun flushPendingEdit() {
         pendingSaveJob?.cancel()
@@ -155,17 +181,22 @@ internal fun SortingPagerScreen(
         val page = pagerState.currentPage
         val wallpaper = sessionItems[page]
         val currentKey = keyOf(wallpaper)
-        val updatedDecisions = decisions.toMutableMap().apply {
+        val updatedTargetDecisions = targetDecisions.toMutableMap().apply {
             if (currentKey.isNotEmpty()) put(currentKey, decision)
         }
+        val updatedShared = if (target == ScreenTarget.SHARED) updatedTargetDecisions else sharedDecisions
         onDecide(wallpaper, decision)
         val next = SortingLogic.nextIndexAfterDecision(
             currentIndex = page,
             sessionItems = sessionItems,
             filter = activeFilter,
             decisionOf = { item ->
-                val itemKey = keyOf(item)
-                if (itemKey.isEmpty()) null else updatedDecisions[itemKey]
+                TargetRules.resolveDecision(
+                    fingerprint = keyOf(item),
+                    target = target,
+                    targetDecisions = updatedTargetDecisions,
+                    sharedDecisions = updatedShared,
+                ).decision
             },
         )
         if (next != null) {
@@ -184,6 +215,18 @@ internal fun SortingPagerScreen(
         }
     }
 
+    if (showTagPicker) {
+        val currentWallpaper = sessionItems[pagerState.currentPage]
+        val currentKey = keyOf(currentWallpaper)
+        TagPickerDialog(
+            tags = tags,
+            activeTagIds = if (currentKey.isEmpty()) emptySet() else wallpaperTags[currentKey].orEmpty(),
+            onToggleTag = { tagId -> onToggleTag(currentWallpaper, tagId) },
+            onAddCustomTag = { name -> onCreateTag(name, currentWallpaper) },
+            onDismiss = { showTagPicker = false },
+        )
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -196,8 +239,7 @@ internal fun SortingPagerScreen(
             modifier = Modifier.fillMaxSize(),
         ) { page ->
             val wallpaper = sessionItems[page]
-            val itemKey = keyOf(wallpaper)
-            val pageEdit = if (itemKey.isNotEmpty()) edits[itemKey] ?: EditState() else EditState()
+            val pageEdit = resolvedEditOf(wallpaper).edit
             var softBlurBitmap by remember(wallpaper.uri) { mutableStateOf<Bitmap?>(null) }
 
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
@@ -221,12 +263,7 @@ internal fun SortingPagerScreen(
                     .pointerInput(page, editing) {
                         if (editing) {
                             detectTransformGestures { _, pan, zoom, _ ->
-                                val liveKey = keyOf(wallpaper)
-                                val latest = if (liveKey.isNotEmpty()) {
-                                    edits[liveKey] ?: EditState()
-                                } else {
-                                    EditState()
-                                }
+                                val latest = resolvedEditOf(wallpaper).edit
                                 val updated = CropMath.applyTransform(
                                     current = latest,
                                     zoomChange = zoom,
@@ -316,7 +353,7 @@ internal fun SortingPagerScreen(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .safeDrawingPadding()
@@ -331,6 +368,11 @@ internal fun SortingPagerScreen(
                     modifier = Modifier.testTag("viewer_back_button"),
                 )
                 Box(Modifier.weight(1f))
+                ControlButton(
+                    text = stringResource(R.string.tags_title),
+                    onClick = { showTagPicker = true },
+                    modifier = Modifier.testTag("viewer_tags_button"),
+                )
                 ControlButton(
                     text = stringResource(
                         if (editing) R.string.editor_done else R.string.editor_edit,
@@ -350,11 +392,7 @@ internal fun SortingPagerScreen(
                         },
                     ),
                     onClick = {
-                        val modes = listOf(
-                            OverlayMode.HOME,
-                            OverlayMode.LOCK,
-                            OverlayMode.NONE,
-                        )
+                        val modes = listOf(OverlayMode.HOME, OverlayMode.LOCK, OverlayMode.NONE)
                         val next = modes[(modes.indexOf(overlayMode) + 1) % modes.size]
                         onOverlayModeChange(next)
                     },
@@ -363,9 +401,7 @@ internal fun SortingPagerScreen(
                 if (overlayMode == OverlayMode.HOME) {
                     ControlButton(
                         text = if (gridColumns == 4) "4×5" else "5×6",
-                        onClick = {
-                            onGridColumnsChange(if (gridColumns == 4) 5 else 4)
-                        },
+                        onClick = { onGridColumnsChange(if (gridColumns == 4) 5 else 4) },
                         modifier = Modifier.testTag("viewer_grid_density_button"),
                     )
                 }
@@ -379,9 +415,22 @@ internal fun SortingPagerScreen(
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             val currentWallpaper = sessionItems[pagerState.currentPage]
+            val resolvedDecision = resolvedDecisionOf(currentWallpaper)
+            val resolvedEdit = resolvedEditOf(currentWallpaper)
             val currentKey = keyOf(currentWallpaper)
-            val currentDecision = if (currentKey.isNotEmpty()) decisions[currentKey] else null
-            val currentEdit = if (currentKey.isNotEmpty()) edits[currentKey] ?: EditState() else EditState()
+            val tagCount = if (currentKey.isEmpty()) 0 else wallpaperTags[currentKey].orEmpty().size
+            val targetName = TagLabelHelper.targetLabel(context, target)
+            val decisionText = resolvedDecision.decision?.let { dec ->
+                val base = stringResource(dec.labelRes())
+                val suffix = if (resolvedDecision.isInherited) {
+                    " (${stringResource(R.string.target_inherited_badge)})"
+                } else {
+                    ""
+                }
+                " · $base$suffix"
+            } ?: ""
+            val tagText = if (tagCount > 0) " · #$tagCount" else ""
+
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
@@ -402,11 +451,7 @@ internal fun SortingPagerScreen(
                         R.string.library_position,
                         pagerState.currentPage + 1,
                         sessionItems.size,
-                    ) + if (currentDecision != null) {
-                        " · " + stringResource(currentDecision.labelRes())
-                    } else {
-                        ""
-                    },
+                    ) + " · $targetName$decisionText$tagText",
                     style = MaterialTheme.typography.bodyMedium,
                     color = palette.onOverlay,
                     modifier = Modifier
@@ -416,7 +461,8 @@ internal fun SortingPagerScreen(
                 )
                 if (editing) {
                     EditPanel(
-                        edit = currentEdit,
+                        edit = resolvedEdit.edit,
+                        isInherited = resolvedEdit.isInherited,
                         onEditChange = { updateEditDebounced(currentWallpaper, it) },
                         onEditCommit = { flushPendingEdit() },
                         onReset = {

@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Phase 3 — Live Edits, Screen Targets, Slideshow, Mood Tags & Settings
+- Upgraded SQLite schema to **v2** (`tags`, `wallpaper_tags` with preset seeding
+  for 6 localized mood tags: Calm, Dark / AMOLED, Nature, Geometric, Day, Night)
+  plus custom tag create/rename/delete with duplicate prevention and delete confirmation.
+- Added unified **`AppSettingsStore`** migrating legacy `live_session` and
+  `sorting` preferences automatically and driving a new calm Material 3
+  **`SettingsScreen`** (Slideshow interval/pause rules, Live Defaults, Floating
+  Bar options & reset position, In-App Viewer defaults, Tags management, Reset Defaults).
+- Added **`ScreenTarget` inheritance & scoped undo** (`TargetRules`): pick
+  `SHARED` / `HOME` / `LOCK` explicitly before starting a live session (with a
+  Home+Lock system picker reminder) or switch target in the library; `HOME`/`LOCK`
+  inherit `SHARED` for display while writes and undo stay strictly scoped.
+- Added **live non-destructive editing** inside the floating bar (`Edit` drawer:
+  Dim, Blur, Zoom, Pan X/Y + Reset) with quantized 20-step off-thread blur cache
+  keeping the previous frame visible and pure untouched `WallpaperColors.fromBitmap()`
+  for `Honest` mode.
+- Added **configurable Slideshow (`▶`/`⏸`)** (default 4s, range 2–10s) with
+  battery-friendly pause on screen lock/hidden, touch/drawer/decision pause options,
+  and single-item guard.
+- Refactored floating bar into modular `FloatingBarDrawers` with a clean 4-button
+  top row (`Edit · Play/Pause · Options · Stop`), `SeekBar` touch isolation,
+  and deep-link intents from the overlay straight into Settings / New Tag.
+- Added JVM unit tests for `TargetRules`, `TagRules`, and `SlideshowLogic`, plus
+  matching EN/AR strings.
+
 ### Phase 2.2 — Honest Color Default & Floating Bar Customization
 - Switched default live-wallpaper color mode from `Fast` to **`Honest`**
   (migrated via `color_mode_v2` while keeping the `Fast` toggle).

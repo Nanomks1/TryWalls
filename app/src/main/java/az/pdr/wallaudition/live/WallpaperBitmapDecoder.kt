@@ -77,6 +77,7 @@ object WallpaperBitmapDecoder {
         surfaceHeight: Int,
         scrollMode: ScrollMode,
         xOffset: Float,
+        edit: az.pdr.wallaudition.editor.EditState = az.pdr.wallaudition.editor.EditState(),
     ) {
         val bw = bitmap.width.toFloat()
         val bh = bitmap.height.toFloat()
@@ -84,21 +85,41 @@ object WallpaperBitmapDecoder {
         val sh = surfaceHeight.toFloat()
         if (bw <= 0f || bh <= 0f || sw <= 0f || sh <= 0f) return
 
-        val scale = max(sw / bw, sh / bh)
+        val safeEdit = az.pdr.wallaudition.editor.CropMath.clamp(edit)
+        val baseScale = max(sw / bw, sh / bh)
+        val scale = baseScale * safeEdit.scale
         val drawW = bw * scale
         val drawH = bh * scale
         val extraX = (drawW - sw).coerceAtLeast(0f)
-        val tx = when (scrollMode) {
-            ScrollMode.CENTERED -> -extraX / 2f
-            ScrollMode.SCROLLING -> -extraX * xOffset.coerceIn(0f, 1f)
+        val extraY = (drawH - sh).coerceAtLeast(0f)
+
+        val tx = when {
+            safeEdit.scale > 1.001f -> {
+                // User pan shifts around center; launcher scroll gently uses remaining slack.
+                val panShift = safeEdit.offsetX * sw
+                val scrollShift = if (scrollMode == ScrollMode.SCROLLING) {
+                    val slack = (extraX / 2f - kotlin.math.abs(panShift)).coerceAtLeast(0f)
+                    (0.5f - xOffset.coerceIn(0f, 1f)) * 2f * slack
+                } else {
+                    0f
+                }
+                (-extraX / 2f + panShift + scrollShift).coerceIn(-extraX, 0f)
+            }
+            scrollMode == ScrollMode.SCROLLING -> -extraX * xOffset.coerceIn(0f, 1f)
+            else -> -extraX / 2f
         }
-        val ty = -(drawH - sh).coerceAtLeast(0f) / 2f
+        val ty = (-extraY / 2f + safeEdit.offsetY * sh).coerceIn(-extraY, 0f)
 
         val matrix = Matrix().apply {
             setScale(scale, scale)
             postTranslate(tx, ty)
         }
         canvas.drawBitmap(bitmap, matrix, drawPaint)
+
+        if (safeEdit.dim > 0.005f) {
+            val alpha = (safeEdit.dim.coerceIn(0f, 1f) * 255f).roundToInt()
+            canvas.drawColor(android.graphics.Color.argb(alpha, 0, 0, 0))
+        }
     }
 
     private fun readExifRotation(context: Context, uri: Uri): Int {

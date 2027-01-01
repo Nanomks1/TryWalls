@@ -14,6 +14,9 @@ import android.text.TextPaint
 import android.view.SurfaceHolder
 import androidx.core.content.res.ResourcesCompat
 import az.pdr.wallaudition.R
+import az.pdr.wallaudition.editor.CropMath
+import az.pdr.wallaudition.editor.EditState
+import az.pdr.wallaudition.editor.SoftwareBlur
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,15 +27,17 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /**
  * Lightweight live wallpaper engine that renders the current audition
  * candidate behind real launcher icons, widgets, and clock.
- * - Hydrates cached wallpapers from SQLite/SharedPreferences if needed so
- *   the system preview and launcher never show an unexplained black screen.
+ * - Hydrates cached wallpapers, edits, and decisions from SQLite if needed.
  * - Decodes strictly to surface dimensions (zero full-size RAM waste).
+ * - Applies non-destructive zoom/pan/dim and quantized off-thread blur
+ *   (20 steps = 5%) while keeping the previous frame visible during updates.
  * - Honors FAST mode (no color recomputation flicker) and HONEST mode
- *   (throttled to >= 1.1s to obey Android's 1-second limit).
+ *   (pure untouched WallpaperColors.fromBitmap throttled to >= 1.1s).
  */
 class WallAuditionWallpaperService : WallpaperService() {
 
@@ -46,16 +51,22 @@ class WallAuditionWallpaperService : WallpaperService() {
 
         private var observeJob: Job? = null
         private var decodeJob: Job? = null
+        private var blurJob: Job? = null
         private var colorNotifyJob: Job? = null
 
         private var cachedBitmap: Bitmap? = null
         private var cachedUri: Uri? = null
+        private var blurredBitmap: Bitmap? = null
+        private var blurredUri: Uri? = null
+        private var blurredStep: Int = 0
         private var decodeFailed: Boolean = false
+
         private var surfaceWidth: Int = 0
         private var surfaceHeight: Int = 0
         private var currentXOffset: Float = 0.5f
         private var currentScrollMode: ScrollMode = ScrollMode.CENTERED
         private var currentColorMode: ColorUpdateMode = LiveSessionLogic.DEFAULT_COLOR_MODE
+        private var currentEdit: EditState = EditState()
         private var visible: Boolean = false
 
         private val emptyBgColor = Color.rgb(0x1B, 0x20, 0x19)
@@ -103,6 +114,9 @@ class WallAuditionWallpaperService : WallpaperService() {
 
         override fun onVisibilityChanged(visible: Boolean) {
             this.visible = visible
+            if (!isPreview) {
+                controller.setSurfaceVisible(visible)
+            }
             if (visible) {
                 controller.ensureHydratedFromDisk()
                 if (!isPreview) {
@@ -111,10 +125,12 @@ class WallAuditionWallpaperService : WallpaperService() {
                 val state = controller.state.value
                 currentScrollMode = state.scrollMode
                 currentColorMode = state.colorMode
+                currentEdit = CropMath.clamp(state.currentEdit)
                 val targetUri = state.displayUri
                 if (targetUri != cachedUri || (targetUri != null && cachedBitmap == null)) {
                     loadAndDraw(targetUri)
                 } else {
+                    ensureBlurMatches()
                     drawCurrentFrame()
                 }
             }
@@ -146,14 +162,22 @@ class WallAuditionWallpaperService : WallpaperService() {
 
         override fun onDestroy() {
             super.onDestroy()
+            if (!isPreview) {
+                controller.setSurfaceVisible(false)
+            }
             observeJob?.cancel()
             decodeJob?.cancel()
+            blurJob?.cancel()
             colorNotifyJob?.cancel()
             engineScope.cancel()
             synchronized(bitmapLock) {
                 cachedBitmap?.recycle()
                 cachedBitmap = null
                 cachedUri = null
+                blurredBitmap?.recycle()
+                blurredBitmap = null
+                blurredUri = null
+                blurredStep = 0
             }
         }
 
@@ -161,20 +185,36 @@ class WallAuditionWallpaperService : WallpaperService() {
             observeJob?.cancel()
             observeJob = engineScope.launch {
                 controller.state
-                    .map { Triple(it.displayUri, it.scrollMode, it.colorMode) }
+                    .map {
+                        RenderSnapshot(
+                            uri = it.displayUri,
+                            scrollMode = it.scrollMode,
+                            colorMode = it.colorMode,
+                            edit = CropMath.clamp(it.currentEdit),
+                        )
+                    }
                     .distinctUntilChanged()
-                    .collect { (uri, scrollMode, colorMode) ->
-                        val scrollChanged = scrollMode != currentScrollMode
-                        val colorModeChanged = colorMode != currentColorMode
-                        currentScrollMode = scrollMode
-                        currentColorMode = colorMode
+                    .collect { snapshot ->
+                        val scrollChanged = snapshot.scrollMode != currentScrollMode
+                        val colorModeChanged = snapshot.colorMode != currentColorMode
+                        val editChanged = snapshot.edit != currentEdit
+                        val oldBlurStep = quantizeBlurStep(currentEdit.blur)
+                        val newBlurStep = quantizeBlurStep(snapshot.edit.blur)
+                        currentScrollMode = snapshot.scrollMode
+                        currentColorMode = snapshot.colorMode
+                        currentEdit = snapshot.edit
 
-                        if (uri != cachedUri || (uri != null && cachedBitmap == null)) {
-                            loadAndDraw(uri)
-                        } else if (scrollChanged) {
-                            drawCurrentFrame()
+                        if (snapshot.uri != cachedUri || (snapshot.uri != null && cachedBitmap == null)) {
+                            loadAndDraw(snapshot.uri)
+                        } else {
+                            if (editChanged || scrollChanged) {
+                                drawCurrentFrame()
+                            }
+                            if (newBlurStep != oldBlurStep || (newBlurStep > 0 && blurredStep != newBlurStep)) {
+                                ensureBlurMatches()
+                            }
                         }
-                        if (colorModeChanged && colorMode == ColorUpdateMode.HONEST && cachedBitmap != null) {
+                        if (colorModeChanged && snapshot.colorMode == ColorUpdateMode.HONEST && cachedBitmap != null) {
                             scheduleHonestColorUpdate()
                         }
                     }
@@ -183,11 +223,16 @@ class WallAuditionWallpaperService : WallpaperService() {
 
         private fun loadAndDraw(uri: Uri?) {
             decodeJob?.cancel()
+            blurJob?.cancel()
             if (uri == null) {
                 synchronized(bitmapLock) {
                     cachedBitmap?.recycle()
                     cachedBitmap = null
                     cachedUri = null
+                    blurredBitmap?.recycle()
+                    blurredBitmap = null
+                    blurredUri = null
+                    blurredStep = 0
                     decodeFailed = false
                 }
                 drawCurrentFrame()
@@ -197,6 +242,7 @@ class WallAuditionWallpaperService : WallpaperService() {
                 cachedUri = uri
                 return
             }
+            val desiredBlurStep = quantizeBlurStep(currentEdit.blur)
             decodeJob = engineScope.launch {
                 val decoded = withContext(Dispatchers.IO) {
                     WallpaperBitmapDecoder.decodeForSurface(
@@ -206,19 +252,69 @@ class WallAuditionWallpaperService : WallpaperService() {
                         surfaceHeight = surfaceHeight,
                     )
                 }
+                val initialBlur = if (decoded != null && desiredBlurStep > 0) {
+                    SoftwareBlur.blurBitmap(decoded, desiredBlurStep / BLUR_STEPS.toFloat())
+                } else {
+                    null
+                }
                 synchronized(bitmapLock) {
-                    val previous = cachedBitmap
+                    val prevSharp = cachedBitmap
+                    val prevBlur = blurredBitmap
                     cachedBitmap = decoded
                     cachedUri = uri
+                    blurredBitmap = initialBlur
+                    blurredUri = if (initialBlur != null) uri else null
+                    blurredStep = if (initialBlur != null) desiredBlurStep else 0
                     decodeFailed = (decoded == null)
-                    if (previous != null && previous !== decoded) {
-                        previous.recycle()
-                    }
+                    if (prevSharp != null && prevSharp !== decoded) prevSharp.recycle()
+                    if (prevBlur != null && prevBlur !== initialBlur) prevBlur.recycle()
                 }
                 drawCurrentFrame()
                 if (currentColorMode == ColorUpdateMode.HONEST && decoded != null) {
                     scheduleHonestColorUpdate()
                 }
+            }
+        }
+
+        private fun ensureBlurMatches() {
+            val step = quantizeBlurStep(currentEdit.blur)
+            val uri = cachedUri
+            if (step == 0 || uri == null) {
+                blurJob?.cancel()
+                val hadBlur = synchronized(bitmapLock) {
+                    val prev = blurredBitmap
+                    blurredBitmap = null
+                    blurredUri = null
+                    blurredStep = 0
+                    if (prev != null) prev.recycle()
+                    prev != null
+                }
+                if (hadBlur) drawCurrentFrame()
+                return
+            }
+            if (blurredUri == uri && blurredStep == step && blurredBitmap?.isRecycled == false) {
+                return
+            }
+            val source = synchronized(bitmapLock) {
+                cachedBitmap?.takeIf { !it.isRecycled }
+            } ?: return
+
+            blurJob?.cancel()
+            blurJob = engineScope.launch {
+                val computed = SoftwareBlur.blurBitmap(source, step / BLUR_STEPS.toFloat()) ?: return@launch
+                // Ignore stale result if URI or slider moved significantly while computing.
+                if (cachedUri != uri || quantizeBlurStep(currentEdit.blur) == 0) {
+                    computed.recycle()
+                    return@launch
+                }
+                synchronized(bitmapLock) {
+                    val prev = blurredBitmap
+                    blurredBitmap = computed
+                    blurredUri = uri
+                    blurredStep = step
+                    if (prev != null && prev !== computed) prev.recycle()
+                }
+                drawCurrentFrame()
             }
         }
 
@@ -228,9 +324,14 @@ class WallAuditionWallpaperService : WallpaperService() {
             try {
                 canvas = holder.lockCanvas() ?: return
                 canvas.drawColor(emptyBgColor)
+                val desiredBlurStep = quantizeBlurStep(currentEdit.blur)
                 val drewBitmap = synchronized(bitmapLock) {
-                    val bmp = cachedBitmap
-                    if (bmp != null && !bmp.isRecycled) {
+                    val bmp = when {
+                        desiredBlurStep > 0 && blurredUri == cachedUri && blurredBitmap?.isRecycled == false -> blurredBitmap
+                        cachedBitmap?.isRecycled == false -> cachedBitmap
+                        else -> null
+                    }
+                    if (bmp != null) {
                         WallpaperBitmapDecoder.drawBitmap(
                             canvas = canvas,
                             bitmap = bmp,
@@ -238,6 +339,7 @@ class WallAuditionWallpaperService : WallpaperService() {
                             surfaceHeight = canvas.height,
                             scrollMode = currentScrollMode,
                             xOffset = currentXOffset,
+                            edit = currentEdit,
                         )
                         true
                     } else {
@@ -309,6 +411,19 @@ class WallAuditionWallpaperService : WallpaperService() {
                 }
             }
         }
+
+        private fun quantizeBlurStep(blur: Float): Int =
+            (blur.coerceIn(0f, 1f) * BLUR_STEPS).roundToInt().coerceIn(0, BLUR_STEPS)
+    }
+
+    private data class RenderSnapshot(
+        val uri: Uri?,
+        val scrollMode: ScrollMode,
+        val colorMode: ColorUpdateMode,
+        val edit: EditState,
+    )
+
+    private companion object {
+        const val BLUR_STEPS = 20
     }
 }
-

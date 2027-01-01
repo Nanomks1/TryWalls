@@ -27,6 +27,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -36,7 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import az.pdr.wallaudition.R
@@ -57,10 +60,17 @@ import az.pdr.wallaudition.library.LibraryRepository
 import az.pdr.wallaudition.library.Wallpaper
 import az.pdr.wallaudition.live.LivePermissions
 import az.pdr.wallaudition.live.LiveSessionController
+import az.pdr.wallaudition.settings.AppSettingsStore
 import az.pdr.wallaudition.sorting.Decision
 import az.pdr.wallaudition.sorting.DecisionStore
 import az.pdr.wallaudition.sorting.LibraryFilter
+import az.pdr.wallaudition.sorting.ScreenTarget
 import az.pdr.wallaudition.sorting.SortingLogic
+import az.pdr.wallaudition.sorting.TargetRules
+import az.pdr.wallaudition.tags.TagLabelHelper
+import az.pdr.wallaudition.tags.TagRules
+import az.pdr.wallaudition.tags.TagStore
+import az.pdr.wallaudition.tags.WallpaperTag
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
@@ -79,6 +89,8 @@ private data class ViewerSession(
     val items: List<Wallpaper>,
     val startIndex: Int,
     val filter: LibraryFilter,
+    val tagId: String?,
+    val target: ScreenTarget,
 )
 
 private data class IndexingProgress(
@@ -87,19 +99,24 @@ private data class IndexingProgress(
 )
 
 /**
- * Library grid using a fast two-stage SAF scan:
- * 1) Metadata scan shows the grid immediately with a live count.
- * 2) Bounded parallel fingerprinting runs quietly in the background and
- *    pauses while the full-screen viewer is open.
- * Decisions/edits resolve fingerprints via [resolvedFingerprints] so zero
- * actions are lost even if the user starts sorting immediately.
+ * Library grid using a fast two-stage SAF scan, unified AppSettingsStore,
+ * ScreenTarget inheritance (HOME/LOCK inherit SHARED for display), preset &
+ * custom mood tags, combined filter x tag filtering, and SettingsScreen.
  */
 @Composable
-fun LibraryScreen() {
+fun LibraryScreen(
+    deepLinkNonce: Int = 0,
+    openSettingsRequest: Boolean = false,
+    openTagsRequest: Boolean = false,
+    onDeepLinkConsumed: () -> Unit = {},
+) {
     val context = LocalContext.current
     val repository = remember { LibraryRepository(context) }
     val store = remember { DecisionStore(context) }
     val editStore = remember { EditStore(context) }
+    val tagStore = remember { TagStore(context) }
+    val settingsStore = remember { AppSettingsStore.getInstance(context) }
+    val appSettings by settingsStore.settings.collectAsState()
     val liveController = remember { LiveSessionController.getInstance(context) }
     val liveState by liveController.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -107,34 +124,60 @@ fun LibraryScreen() {
     var state by remember { mutableStateOf<LibraryState>(LibraryState.Scanning(0)) }
     var session by remember { mutableStateOf<ViewerSession?>(null) }
     var liveSetupSession by remember { mutableStateOf<ViewerSession?>(null) }
+    var showSettings by remember { mutableStateOf(false) }
+    var openAddTagInSettings by remember { mutableStateOf(false) }
+
     var filter by remember { mutableStateOf(LibraryFilter.ALL) }
-    var overlayMode by remember { mutableStateOf(store.overlayMode) }
-    var gridColumns by remember { mutableIntStateOf(store.gridColumns) }
+    var selectedTagId by remember { mutableStateOf<String?>(null) }
+    var activeTarget by remember { mutableStateOf(appSettings.defaultTarget) }
     var canUndo by remember { mutableStateOf(false) }
     var onboarded by remember { mutableStateOf(store.onboarded) }
     var indexingProgress by remember { mutableStateOf<IndexingProgress?>(null) }
     var scanJob by remember { mutableStateOf<Job?>(null) }
 
     val resolvedFingerprints = remember { mutableStateMapOf<String, String>() }
-    val decisions = remember { mutableStateMapOf<String, Decision>() }
-    val edits = remember { mutableStateMapOf<String, EditState>() }
+    val sharedDecisions = remember { mutableStateMapOf<String, Decision>() }
+    val targetDecisions = remember { mutableStateMapOf<String, Decision>() }
+    val sharedEdits = remember { mutableStateMapOf<String, EditState>() }
+    val targetEdits = remember { mutableStateMapOf<String, EditState>() }
+    val tags = remember { mutableStateListOf<WallpaperTag>() }
+    val wallpaperTags = remember { mutableStateMapOf<String, Set<String>>() }
 
     fun keyOf(wallpaper: Wallpaper): String =
         resolvedFingerprints[wallpaper.uri.toString()] ?: wallpaper.fingerprint
 
-    suspend fun hydrateStores() {
-        val (loadedDecisions, loadedEdits, hasUndo) = withContext(Dispatchers.IO) {
-            Triple(
-                store.loadDecisions(),
-                editStore.loadAll(),
-                store.hasUndo(),
-            )
+    suspend fun hydrateStores(target: ScreenTarget) {
+        val loaded = withContext(Dispatchers.IO) {
+            val sharedDec = store.loadDecisions(ScreenTarget.SHARED)
+            val tgtDec = if (target == ScreenTarget.SHARED) sharedDec else store.loadDecisions(target)
+            val sharedEd = editStore.loadAll(ScreenTarget.SHARED)
+            val tgtEd = if (target == ScreenTarget.SHARED) sharedEd else editStore.loadAll(target)
+            val allTags = tagStore.loadTags()
+            val allTagLinks = tagStore.loadAllAssignments()
+            val undo = store.hasUndo(target)
+            listOf(sharedDec, tgtDec, sharedEd, tgtEd, allTags, allTagLinks, undo)
         }
-        decisions.clear()
-        decisions.putAll(loadedDecisions)
-        edits.clear()
-        edits.putAll(loadedEdits)
-        canUndo = hasUndo
+        @Suppress("UNCHECKED_CAST")
+        val sharedDec = loaded[0] as Map<String, Decision>
+        @Suppress("UNCHECKED_CAST")
+        val tgtDec = loaded[1] as Map<String, Decision>
+        @Suppress("UNCHECKED_CAST")
+        val sharedEd = loaded[2] as Map<String, EditState>
+        @Suppress("UNCHECKED_CAST")
+        val tgtEd = loaded[3] as Map<String, EditState>
+        @Suppress("UNCHECKED_CAST")
+        val allTags = loaded[4] as List<WallpaperTag>
+        @Suppress("UNCHECKED_CAST")
+        val allTagLinks = loaded[5] as Map<String, Set<String>>
+        val undo = loaded[6] as Boolean
+
+        sharedDecisions.clear(); sharedDecisions.putAll(sharedDec)
+        targetDecisions.clear(); targetDecisions.putAll(tgtDec)
+        sharedEdits.clear(); sharedEdits.putAll(sharedEd)
+        targetEdits.clear(); targetEdits.putAll(tgtEd)
+        tags.clear(); tags.addAll(allTags)
+        wallpaperTags.clear(); wallpaperTags.putAll(allTagLinks)
+        canUndo = undo
     }
 
     suspend fun ensureKey(wallpaper: Wallpaper): String {
@@ -143,6 +186,47 @@ fun LibraryScreen() {
         val computed = repository.ensureFingerprint(wallpaper)
         resolvedFingerprints[wallpaper.uri.toString()] = computed
         return computed
+    }
+
+    fun createTag(rawName: String, attachTo: Wallpaper? = null) {
+        val existingNames = tags.map { TagLabelHelper.tagLabel(context, it) } + tags.map { it.name }
+        val validated = TagRules.validateNewName(rawName, existingNames) ?: return
+        scope.launch {
+            val created = withContext(Dispatchers.IO) { tagStore.createCustomTag(validated) }
+            tags.add(created)
+            if (attachTo != null) {
+                val key = ensureKey(attachTo)
+                val updated = wallpaperTags[key].orEmpty() + created.id
+                wallpaperTags[key] = updated
+                withContext(Dispatchers.IO) { tagStore.setTagAttached(key, created.id, true) }
+            }
+            liveController.refreshTagsAndStores()
+        }
+    }
+
+    fun renameTag(tagId: String, rawName: String) {
+        val current = tags.find { it.id == tagId } ?: return
+        val existingNames = tags.map { TagLabelHelper.tagLabel(context, it) } + tags.map { it.name }
+        val validated = TagRules.validateNewName(rawName, existingNames, excludeName = current.name) ?: return
+        scope.launch {
+            withContext(Dispatchers.IO) { tagStore.renameCustomTag(tagId, validated) }
+            val idx = tags.indexOfFirst { it.id == tagId }
+            if (idx >= 0) tags[idx] = current.copy(name = validated)
+            liveController.refreshTagsAndStores()
+        }
+    }
+
+    fun deleteTag(tagId: String) {
+        scope.launch {
+            withContext(Dispatchers.IO) { tagStore.deleteCustomTag(tagId) }
+            tags.removeAll { it.id == tagId }
+            if (selectedTagId == tagId) selectedTagId = null
+            val updatedLinks = wallpaperTags.mapValues { (_, set) -> set - tagId }
+                .filterValues { it.isNotEmpty() }
+            wallpaperTags.clear()
+            wallpaperTags.putAll(updatedLinks)
+            liveController.refreshTagsAndStores()
+        }
     }
 
     fun scan(useCacheFirst: Boolean = true) {
@@ -166,18 +250,14 @@ fun LibraryScreen() {
                 resolvedFingerprints.clear()
                 state = LibraryState.Scanning(0)
             }
-            hydrateStores()
+            hydrateStores(activeTarget)
             val scanned = runCatching {
                 repository.scanMetadata(folder) { count ->
-                    if (state is LibraryState.Scanning) {
-                        state = LibraryState.Scanning(count)
-                    }
+                    if (state is LibraryState.Scanning) state = LibraryState.Scanning(count)
                 }
             }.getOrDefault(emptyList())
             scanned.forEach {
-                if (it.hasFingerprint) {
-                    resolvedFingerprints[it.uri.toString()] = it.fingerprint
-                }
+                if (it.hasFingerprint) resolvedFingerprints[it.uri.toString()] = it.fingerprint
             }
             state = if (scanned.isEmpty()) LibraryState.Empty else LibraryState.Ready(scanned)
         }
@@ -185,22 +265,49 @@ fun LibraryScreen() {
 
     LaunchedEffect(Unit) { scan(useCacheFirst = true) }
 
-    // Sync decisions and newly resolved fingerprints from the live floating session.
-    LaunchedEffect(liveState.decisions, liveState.resolvedFingerprints, liveState.canUndo) {
+    // Open Settings or Tags directly when tapped from the floating overlay bar.
+    LaunchedEffect(deepLinkNonce, openSettingsRequest, openTagsRequest) {
+        if (openSettingsRequest || openTagsRequest) {
+            session = null
+            liveSetupSession = null
+            openAddTagInSettings = openTagsRequest
+            showSettings = true
+            onDeepLinkConsumed()
+        }
+    }
+
+    // Reload target-scoped decisions & edits whenever the user changes active target.
+    LaunchedEffect(activeTarget) {
+        hydrateStores(activeTarget)
+    }
+
+    // Sync updates from live floating session back into library state.
+    LaunchedEffect(
+        liveState.sharedDecisions,
+        liveState.targetDecisions,
+        liveState.sharedEdits,
+        liveState.targetEdits,
+        liveState.wallpaperTags,
+        liveState.resolvedFingerprints,
+        liveState.canUndo,
+    ) {
         if (liveState.resolvedFingerprints.isNotEmpty()) {
             resolvedFingerprints.putAll(liveState.resolvedFingerprints)
         }
-        if (liveState.isActive || liveState.decisions.isNotEmpty()) {
-            decisions.putAll(liveState.decisions)
+        if (liveState.isActive && liveState.target == activeTarget) {
+            sharedDecisions.putAll(liveState.sharedDecisions)
+            targetDecisions.clear(); targetDecisions.putAll(liveState.targetDecisions)
+            sharedEdits.putAll(liveState.sharedEdits)
+            targetEdits.clear(); targetEdits.putAll(liveState.targetEdits)
+            wallpaperTags.clear(); wallpaperTags.putAll(liveState.wallpaperTags)
             canUndo = liveState.canUndo
         }
     }
 
-    // Background fingerprinting runs only while browsing the library grid;
-    // it pauses automatically when the full-screen viewer or live session is open.
+    // Background fingerprinting pauses while viewer, settings, or live session is active.
     val readyState = state as? LibraryState.Ready
-    LaunchedEffect(readyState?.wallpapers, session == null, liveState.isActive) {
-        if (session != null || liveState.isActive || readyState == null) return@LaunchedEffect
+    LaunchedEffect(readyState?.wallpapers, session == null, !showSettings, liveState.isActive) {
+        if (session != null || showSettings || liveState.isActive || readyState == null) return@LaunchedEffect
         val pending = readyState.wallpapers.filter { keyOf(it).isEmpty() }
         if (pending.isEmpty()) {
             indexingProgress = null
@@ -227,6 +334,7 @@ fun LibraryScreen() {
 
     BackHandler(enabled = session != null) { session = null }
     BackHandler(enabled = liveSetupSession != null) { liveSetupSession = null }
+    BackHandler(enabled = showSettings) { showSettings = false; openAddTagInSettings = false }
 
     if (!onboarded) {
         OnboardingScreen(onDone = {
@@ -236,37 +344,98 @@ fun LibraryScreen() {
         return
     }
 
+    if (showSettings) {
+        SettingsScreen(
+            settings = appSettings,
+            tags = tags.toList(),
+            wallpaperTags = wallpaperTags.toMap(),
+            openAddTagImmediately = openAddTagInSettings,
+            onUpdateSettings = { transform -> settingsStore.update(transform) },
+            onResetBarPosition = { settingsStore.resetBarPosition() },
+            onResetDefaults = { settingsStore.resetToDefaults() },
+            onCreateTag = { name -> createTag(name) },
+            onRenameTag = { id, name -> renameTag(id, name) },
+            onDeleteTag = { id -> deleteTag(id) },
+            onClose = {
+                showSettings = false
+                openAddTagInSettings = false
+                liveController.refreshTagsAndStores()
+            },
+        )
+        return
+    }
+
     val pendingLiveSetup = liveSetupSession
     if (pendingLiveSetup != null) {
+        val tagLabel = pendingLiveSetup.tagId?.let { id ->
+            tags.find { it.id == id }?.let { TagLabelHelper.tagLabel(context, it) }
+        }
+        val filterSummary = buildString {
+            append(stringResource(pendingLiveSetup.filter.labelRes()))
+            if (tagLabel != null) {
+                append(" · ")
+                append(tagLabel)
+            }
+        }
         LiveSessionSetupScreen(
             itemCount = pendingLiveSetup.items.size,
-            onPreparePreview = {
-                liveController.preparePreview(
-                    items = pendingLiveSetup.items,
-                    startIndex = pendingLiveSetup.startIndex,
-                    filter = pendingLiveSetup.filter,
-                    initialDecisions = decisions.toMap(),
-                    initialFingerprints = resolvedFingerprints.toMap(),
-                    hasUndo = canUndo,
-                )
+            filterSummary = filterSummary,
+            selectedTarget = pendingLiveSetup.target,
+            onSelectTarget = { newTarget ->
+                activeTarget = newTarget
+                liveSetupSession = pendingLiveSetup.copy(target = newTarget)
             },
-            onBeforeWallpaperChooser = {
+            onPreparePreview = { chosenTarget ->
+                scope.launch {
+                    hydrateStores(chosenTarget)
+                    liveController.preparePreview(
+                        items = pendingLiveSetup.items,
+                        startIndex = pendingLiveSetup.startIndex,
+                        filter = pendingLiveSetup.filter,
+                        selectedTagId = pendingLiveSetup.tagId,
+                        target = chosenTarget,
+                        sharedDecisions = sharedDecisions.toMap(),
+                        targetDecisions = targetDecisions.toMap(),
+                        sharedEdits = sharedEdits.toMap(),
+                        targetEdits = targetEdits.toMap(),
+                        tags = tags.toList(),
+                        wallpaperTags = wallpaperTags.toMap(),
+                        initialFingerprints = resolvedFingerprints.toMap(),
+                        hasUndo = canUndo,
+                    )
+                }
+            },
+            onBeforeWallpaperChooser = { chosenTarget ->
                 liveController.preparePreview(
                     items = pendingLiveSetup.items,
                     startIndex = pendingLiveSetup.startIndex,
                     filter = pendingLiveSetup.filter,
-                    initialDecisions = decisions.toMap(),
+                    selectedTagId = pendingLiveSetup.tagId,
+                    target = chosenTarget,
+                    sharedDecisions = sharedDecisions.toMap(),
+                    targetDecisions = targetDecisions.toMap(),
+                    sharedEdits = sharedEdits.toMap(),
+                    targetEdits = targetEdits.toMap(),
+                    tags = tags.toList(),
+                    wallpaperTags = wallpaperTags.toMap(),
                     initialFingerprints = resolvedFingerprints.toMap(),
                     hasUndo = canUndo,
                 )
                 liveController.markAwaitingWallpaperApply()
             },
-            onStartSession = {
+            onStartSession = { chosenTarget ->
                 liveController.startSession(
                     items = pendingLiveSetup.items,
                     startIndex = pendingLiveSetup.startIndex,
                     filter = pendingLiveSetup.filter,
-                    initialDecisions = decisions.toMap(),
+                    selectedTagId = pendingLiveSetup.tagId,
+                    target = chosenTarget,
+                    sharedDecisions = sharedDecisions.toMap(),
+                    targetDecisions = targetDecisions.toMap(),
+                    sharedEdits = sharedEdits.toMap(),
+                    targetEdits = targetEdits.toMap(),
+                    tags = tags.toList(),
+                    wallpaperTags = wallpaperTags.toMap(),
                     initialFingerprints = resolvedFingerprints.toMap(),
                     hasUndo = canUndo,
                 )
@@ -280,24 +449,24 @@ fun LibraryScreen() {
 
     val activeSession = session
     if (activeSession != null) {
+        val sessTarget = activeSession.target
         SortingPagerScreen(
             sessionItems = activeSession.items,
             startIndex = activeSession.startIndex,
             activeFilter = activeSession.filter,
+            target = sessTarget,
             keyOf = ::keyOf,
-            decisions = decisions,
-            edits = edits,
-            overlayMode = overlayMode,
-            gridColumns = gridColumns,
+            sharedDecisions = sharedDecisions,
+            targetDecisions = targetDecisions,
+            sharedEdits = sharedEdits,
+            targetEdits = targetEdits,
+            tags = tags.toList(),
+            wallpaperTags = wallpaperTags,
+            overlayMode = appSettings.defaultOverlayMode,
+            gridColumns = appSettings.defaultGridColumns,
             canUndo = canUndo,
-            onOverlayModeChange = {
-                overlayMode = it
-                store.overlayMode = it
-            },
-            onGridColumnsChange = {
-                gridColumns = it
-                store.gridColumns = it
-            },
+            onOverlayModeChange = { mode -> settingsStore.update { it.copy(defaultOverlayMode = mode) } },
+            onGridColumnsChange = { cols -> settingsStore.update { it.copy(defaultGridColumns = cols) } },
             onLastSeenChange = { wallpaper ->
                 scope.launch {
                     val key = ensureKey(wallpaper)
@@ -307,28 +476,37 @@ fun LibraryScreen() {
             onDecide = { wallpaper, decision ->
                 scope.launch {
                     val key = ensureKey(wallpaper)
-                    val previous = decisions[key]
-                    decisions[key] = decision
+                    val previousExplicit = TargetRules.previousExplicitForUndo(
+                        fingerprint = key,
+                        target = sessTarget,
+                        targetDecisions = targetDecisions,
+                        sharedDecisions = sharedDecisions,
+                    )
+                    if (sessTarget == ScreenTarget.SHARED) sharedDecisions[key] = decision
+                    targetDecisions[key] = decision
                     canUndo = true
                     withContext(Dispatchers.IO) {
-                        store.pushUndo(key, previous)
-                        store.saveDecision(key, decision)
+                        store.pushUndo(key, previousExplicit, sessTarget)
+                        store.saveDecision(key, decision, sessTarget)
                     }
                 }
             },
             onUndo = { onRestored ->
                 scope.launch {
                     val restored = withContext(Dispatchers.IO) {
-                        val undone = store.popUndo() ?: return@withContext null
-                        store.saveDecision(undone.fingerprint, undone.previous)
-                        Triple(undone.fingerprint, undone.previous, store.hasUndo())
+                        val undone = store.popUndo(sessTarget) ?: return@withContext null
+                        store.saveDecision(undone.fingerprint, undone.previous, sessTarget)
+                        Triple(undone.fingerprint, undone.previous, store.hasUndo(sessTarget))
                     }
                     if (restored == null) {
                         canUndo = false
                         onRestored(null)
                     } else {
                         val (fp, prev, moreUndo) = restored
-                        if (prev == null) decisions.remove(fp) else decisions[fp] = prev
+                        if (sessTarget == ScreenTarget.SHARED) {
+                            if (prev == null) sharedDecisions.remove(fp) else sharedDecisions[fp] = prev
+                        }
+                        if (prev == null) targetDecisions.remove(fp) else targetDecisions[fp] = prev
                         canUndo = moreUndo
                         onRestored(fp)
                     }
@@ -337,22 +515,37 @@ fun LibraryScreen() {
             onEditChange = { wallpaper, newEdit ->
                 val existing = keyOf(wallpaper)
                 if (existing.isNotEmpty()) {
-                    if (newEdit.isDefault) edits.remove(existing) else edits[existing] = newEdit
+                    if (sessTarget == ScreenTarget.SHARED) {
+                        if (newEdit.isDefault) sharedEdits.remove(existing) else sharedEdits[existing] = newEdit
+                    }
+                    if (newEdit.isDefault) targetEdits.remove(existing) else targetEdits[existing] = newEdit
                 } else {
                     scope.launch {
                         val resolved = ensureKey(wallpaper)
-                        if (newEdit.isDefault) edits.remove(resolved) else edits[resolved] = newEdit
+                        if (sessTarget == ScreenTarget.SHARED) {
+                            if (newEdit.isDefault) sharedEdits.remove(resolved) else sharedEdits[resolved] = newEdit
+                        }
+                        if (newEdit.isDefault) targetEdits.remove(resolved) else targetEdits[resolved] = newEdit
                     }
                 }
             },
             onEditPersist = { wallpaper, newEdit ->
                 scope.launch {
                     val resolved = ensureKey(wallpaper)
-                    withContext(Dispatchers.IO) {
-                        editStore.save(resolved, newEdit)
-                    }
+                    withContext(Dispatchers.IO) { editStore.save(resolved, newEdit, sessTarget) }
                 }
             },
+            onToggleTag = { wallpaper, tagId ->
+                scope.launch {
+                    val key = ensureKey(wallpaper)
+                    val cur = wallpaperTags[key].orEmpty()
+                    val attach = tagId !in cur
+                    val next = if (attach) cur + tagId else cur - tagId
+                    if (next.isEmpty()) wallpaperTags.remove(key) else wallpaperTags[key] = next
+                    withContext(Dispatchers.IO) { tagStore.setTagAttached(key, tagId, attach) }
+                }
+            },
+            onCreateTag = { name, wallpaper -> createTag(name, attachTo = wallpaper) },
             onClose = { session = null },
         )
         return
@@ -363,12 +556,30 @@ fun LibraryScreen() {
             .fillMaxSize()
             .safeDrawingPadding(),
     ) {
-        Text(
-            text = stringResource(R.string.app_name),
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp),
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, top = 8.dp, end = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.app_name),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            IconButton(
+                onClick = { showSettings = true },
+                modifier = Modifier.testTag("library_settings_button"),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_settings),
+                    contentDescription = stringResource(R.string.settings_title),
+                    tint = MaterialTheme.colorScheme.onBackground,
+                )
+            }
+        }
+
         when (val current = state) {
             LibraryState.NoFolder -> CenteredMessage(
                 text = stringResource(R.string.library_no_folder),
@@ -404,10 +615,13 @@ fun LibraryScreen() {
 
             is LibraryState.Ready -> {
                 val wallpapers = current.wallpapers
-                val decidedCount = wallpapers.count {
-                    val key = keyOf(it)
-                    key.isNotEmpty() && decisions.containsKey(key)
-                }
+                fun resolvedOf(item: Wallpaper) = TargetRules.resolveDecision(
+                    fingerprint = keyOf(item),
+                    target = activeTarget,
+                    targetDecisions = targetDecisions,
+                    sharedDecisions = sharedDecisions,
+                )
+                val decidedCount = wallpapers.count { resolvedOf(it).decision != null }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -422,22 +636,14 @@ fun LibraryScreen() {
                     )
                     indexingProgress?.let { progress ->
                         Text(
-                            text = stringResource(
-                                R.string.library_indexing_progress,
-                                progress.done,
-                                progress.total,
-                            ),
+                            text = stringResource(R.string.library_indexing_progress, progress.done, progress.total),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
                     }
                 }
                 indexingProgress?.let { progress ->
-                    val fraction = if (progress.total > 0) {
-                        (progress.done.toFloat() / progress.total.toFloat()).coerceIn(0f, 1f)
-                    } else {
-                        0f
-                    }
+                    val fraction = if (progress.total > 0) (progress.done.toFloat() / progress.total.toFloat()).coerceIn(0f, 1f) else 0f
                     LinearProgressIndicator(
                         progress = { fraction },
                         modifier = Modifier
@@ -445,20 +651,26 @@ fun LibraryScreen() {
                             .padding(horizontal = 16.dp, vertical = 4.dp),
                     )
                 }
-                val visible = SortingLogic.filterItems(
+                // ScreenTarget selector (SHARED / HOME / LOCK)
+                TargetSelectorRow(
+                    selected = activeTarget,
+                    onSelect = { activeTarget = it },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+
+                val visible = TagRules.filterByDecisionAndTag(
                     items = wallpapers,
                     filter = filter,
-                    decisionOf = { item ->
-                        val key = keyOf(item)
-                        if (key.isEmpty()) null else decisions[key]
-                    },
+                    selectedTagId = selectedTagId,
+                    keyOf = ::keyOf,
+                    decisionOf = { resolvedOf(it).decision },
+                    tagsOf = { key -> wallpaperTags[key].orEmpty() },
                 )
+
                 if (liveState.endedNoticePending) {
                     Card(
                         shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        ),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 6.dp),
@@ -496,24 +708,22 @@ fun LibraryScreen() {
                         }
                     }
                 }
+
                 val resumeIndex = SortingLogic.resumeIndex(
                     items = wallpapers,
                     lastSeenKey = store.lastSeenFingerprint,
                     keyOf = ::keyOf,
-                    decisionOf = { item ->
-                        val key = keyOf(item)
-                        if (key.isEmpty()) null else decisions[key]
-                    },
+                    decisionOf = { resolvedOf(it).decision },
                 )
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (visible.isNotEmpty()) {
                         item {
                             AssistChip(
                                 onClick = {
-                                    val liveStart = if (filter == LibraryFilter.ALL && resumeIndex >= 0) {
+                                    val liveStart = if (filter == LibraryFilter.ALL && selectedTagId == null && resumeIndex >= 0) {
                                         resumeIndex
                                     } else {
                                         0
@@ -522,6 +732,8 @@ fun LibraryScreen() {
                                         items = visible,
                                         startIndex = liveStart,
                                         filter = filter,
+                                        tagId = selectedTagId,
+                                        target = activeTarget,
                                     )
                                 },
                                 label = { Text(stringResource(R.string.live_start_chip)) },
@@ -539,6 +751,8 @@ fun LibraryScreen() {
                                         items = wallpapers,
                                         startIndex = resumeIndex,
                                         filter = LibraryFilter.ALL,
+                                        tagId = null,
+                                        target = activeTarget,
                                     )
                                 },
                                 label = { Text(stringResource(R.string.library_resume)) },
@@ -558,17 +772,18 @@ fun LibraryScreen() {
                         )
                     }
                 }
+                // Decision filter row
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(LibraryFilter.entries) { entry ->
                         val count = when (entry) {
                             LibraryFilter.ALL -> wallpapers.size
                             LibraryFilter.UNDECIDED -> wallpapers.size - decidedCount
-                            LibraryFilter.KEEP -> wallpapers.count { decisions[keyOf(it)] == Decision.KEEP }
-                            LibraryFilter.MAYBE -> wallpapers.count { decisions[keyOf(it)] == Decision.MAYBE }
-                            LibraryFilter.REJECT -> wallpapers.count { decisions[keyOf(it)] == Decision.REJECT }
+                            LibraryFilter.KEEP -> wallpapers.count { resolvedOf(it).decision == Decision.KEEP }
+                            LibraryFilter.MAYBE -> wallpapers.count { resolvedOf(it).decision == Decision.MAYBE }
+                            LibraryFilter.REJECT -> wallpapers.count { resolvedOf(it).decision == Decision.REJECT }
                         }
                         FilterChip(
                             selected = filter == entry,
@@ -588,6 +803,35 @@ fun LibraryScreen() {
                         )
                     }
                 }
+                // Mood tag filter row
+                if (tags.isNotEmpty()) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        item {
+                            FilterChip(
+                                selected = selectedTagId == null,
+                                onClick = { selectedTagId = null },
+                                label = { Text(stringResource(R.string.tags_filter_all)) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("tag_filter_all"),
+                            )
+                        }
+                        items(tags, key = { it.id }) { tag ->
+                            FilterChip(
+                                selected = selectedTagId == tag.id,
+                                onClick = { selectedTagId = if (selectedTagId == tag.id) null else tag.id },
+                                label = { Text(TagLabelHelper.tagLabel(context, tag)) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("tag_filter_${tag.id}"),
+                            )
+                        }
+                    }
+                }
+
                 if (visible.isEmpty()) {
                     CenteredMessage(text = stringResource(R.string.library_filter_empty))
                 } else {
@@ -608,7 +852,7 @@ fun LibraryScreen() {
                                     .size(300)
                                     .build()
                             }
-                            val decision = keyOf(wallpaper).takeIf { it.isNotEmpty() }?.let { decisions[it] }
+                            val resolved = resolvedOf(wallpaper)
                             Box(
                                 modifier = Modifier
                                     .aspectRatio(0.55f)
@@ -619,6 +863,8 @@ fun LibraryScreen() {
                                             items = visible,
                                             startIndex = index,
                                             filter = filter,
+                                            tagId = selectedTagId,
+                                            target = activeTarget,
                                         )
                                     },
                             ) {
@@ -628,16 +874,18 @@ fun LibraryScreen() {
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize(),
                                 )
-                                decision?.let {
+                                resolved.decision?.let { dec ->
+                                    val label = stringResource(dec.labelRes()) +
+                                        if (resolved.isInherited) " ·" else ""
                                     Text(
-                                        text = stringResource(it.labelRes()),
+                                        text = label,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = it.contentColor(),
+                                        color = dec.contentColor(),
                                         modifier = Modifier
                                             .align(Alignment.BottomStart)
                                             .padding(6.dp)
                                             .clip(RoundedCornerShape(6.dp))
-                                            .background(it.containerColor())
+                                            .background(dec.containerColor())
                                             .padding(horizontal = 7.dp, vertical = 3.dp),
                                     )
                                 }

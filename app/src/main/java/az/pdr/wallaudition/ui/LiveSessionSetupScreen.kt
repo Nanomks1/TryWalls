@@ -40,19 +40,23 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import az.pdr.wallaudition.R
 import az.pdr.wallaudition.live.LivePermissions
+import az.pdr.wallaudition.sorting.ScreenTarget
 
 /**
- * Calm themed setup flow shown before the first live wallpaper session:
- * explains each permission honestly, handles runtime notification request,
- * warns about Android 14+ static wallpaper limitation, and links to the
- * system live wallpaper chooser.
+ * Calm themed setup flow shown before a live wallpaper session:
+ * lets the user choose the session target (SHARED / HOME / LOCK),
+ * reminds them about Home+Lock in the system picker when needed,
+ * explains permissions honestly, and previews the current filter.
  */
 @Composable
 internal fun LiveSessionSetupScreen(
     itemCount: Int,
-    onPreparePreview: () -> Unit,
-    onBeforeWallpaperChooser: () -> Unit,
-    onStartSession: () -> Unit,
+    filterSummary: String,
+    selectedTarget: ScreenTarget,
+    onSelectTarget: (ScreenTarget) -> Unit,
+    onPreparePreview: (ScreenTarget) -> Unit,
+    onBeforeWallpaperChooser: (ScreenTarget) -> Unit,
+    onStartSession: (ScreenTarget) -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -61,8 +65,8 @@ internal fun LiveSessionSetupScreen(
 
     // Push the active filter image into the engine immediately so the system
     // wallpaper preview displays a real photo instead of a blank screen.
-    LaunchedEffect(Unit) {
-        onPreparePreview()
+    LaunchedEffect(selectedTarget) {
+        onPreparePreview(selectedTarget)
     }
 
     // Refresh granted states whenever returning from system Settings or chooser.
@@ -111,11 +115,39 @@ internal fun LiveSessionSetupScreen(
             }
         }
 
-        Text(
-            text = stringResource(R.string.live_setup_intro, itemCount),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        // Session target selector card
+        Card(
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.live_target_card_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                TargetSelectorRow(
+                    selected = selectedTarget,
+                    onSelect = onSelectTarget,
+                )
+                Text(
+                    text = stringResource(R.string.live_setup_intro_summary, itemCount, filterSummary),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (selectedTarget != ScreenTarget.HOME) {
+                    Text(
+                        text = stringResource(R.string.live_lock_picker_reminder),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
 
         SetupStepCard(
             title = stringResource(R.string.live_step_overlay_title),
@@ -170,7 +202,7 @@ internal fun LiveSessionSetupScreen(
             grantedLabel = stringResource(R.string.live_step_ready),
             testTag = "live_step_wallpaper_button",
             onAction = {
-                onBeforeWallpaperChooser()
+                onBeforeWallpaperChooser(selectedTarget)
                 LivePermissions.openLiveWallpaperChooser(context)
             },
         )
@@ -228,7 +260,7 @@ internal fun LiveSessionSetupScreen(
         }
 
         Button(
-            onClick = onStartSession,
+            onClick = { onStartSession(selectedTarget) },
             enabled = status.canStartLiveSession,
             modifier = Modifier
                 .fillMaxWidth()

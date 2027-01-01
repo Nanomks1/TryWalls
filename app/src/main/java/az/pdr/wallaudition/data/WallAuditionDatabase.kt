@@ -12,6 +12,8 @@ import az.pdr.wallaudition.sorting.Decision
 import az.pdr.wallaudition.sorting.ScreenTarget
 import az.pdr.wallaudition.sorting.SortingLogic
 import az.pdr.wallaudition.sorting.UndoItem
+import az.pdr.wallaudition.tags.TagRules
+import az.pdr.wallaudition.tags.WallpaperTag
 
 /**
  * Built-in Android SQLite store (zero extra runtime dependencies).
@@ -95,10 +97,49 @@ class WallAuditionDatabase private constructor(
             )
             """.trimIndent(),
         )
+        createTagTables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Future schema migrations must alter tables in place and preserve data.
+        if (oldVersion < 2) {
+            createTagTables(db)
+        }
+    }
+
+    private fun createTagTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS tags (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                is_preset INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS wallpaper_tags (
+                fingerprint TEXT NOT NULL,
+                tag_id TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (fingerprint, tag_id)
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_wallpaper_tags_tag ON wallpaper_tags(tag_id)",
+        )
+        val now = System.currentTimeMillis()
+        for (presetId in TagRules.PRESET_IDS) {
+            val values = ContentValues().apply {
+                put("id", presetId)
+                put("name", presetId)
+                put("is_preset", 1)
+                put("created_at", now)
+            }
+            db.insertWithOnConflict("tags", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+        }
     }
 
     fun upsertFolder(uri: Uri, displayName: String? = null) {
@@ -376,6 +417,94 @@ class WallAuditionDatabase private constructor(
             arrayOf(target.name),
         ).use { it.moveToFirst() }
 
+    fun loadTags(): List<WallpaperTag> {
+        val result = mutableListOf<WallpaperTag>()
+        readableDatabase.rawQuery(
+            "SELECT id, name, is_preset, created_at FROM tags ORDER BY is_preset DESC, created_at ASC",
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(
+                    WallpaperTag(
+                        id = cursor.getString(0),
+                        name = cursor.getString(1),
+                        isPreset = cursor.getInt(2) != 0,
+                        createdAt = cursor.getLong(3),
+                    ),
+                )
+            }
+        }
+        return result
+    }
+
+    fun createTag(tag: WallpaperTag) {
+        val values = ContentValues().apply {
+            put("id", tag.id)
+            put("name", tag.name)
+            put("is_preset", if (tag.isPreset) 1 else 0)
+            put("created_at", tag.createdAt.takeIf { it > 0L } ?: System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict("tags", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+    }
+
+    fun renameTag(tagId: String, newName: String) {
+        val values = ContentValues().apply {
+            put("name", newName)
+        }
+        writableDatabase.update("tags", values, "id = ? AND is_preset = 0", arrayOf(tagId))
+    }
+
+    fun deleteTag(tagId: String) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("wallpaper_tags", "tag_id = ?", arrayOf(tagId))
+            db.delete("tags", "id = ? AND is_preset = 0", arrayOf(tagId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun loadAllWallpaperTags(): Map<String, Set<String>> {
+        val result = mutableMapOf<String, MutableSet<String>>()
+        readableDatabase.rawQuery(
+            "SELECT fingerprint, tag_id FROM wallpaper_tags WHERE fingerprint != ''",
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val fp = cursor.getString(0)
+                val tagId = cursor.getString(1)
+                result.getOrPut(fp) { mutableSetOf() }.add(tagId)
+            }
+        }
+        return result
+    }
+
+    fun setWallpaperTag(fingerprint: String, tagId: String, attached: Boolean) {
+        if (fingerprint.isEmpty() || tagId.isEmpty()) return
+        val db = writableDatabase
+        if (attached) {
+            val values = ContentValues().apply {
+                put("fingerprint", fingerprint)
+                put("tag_id", tagId)
+                put("created_at", System.currentTimeMillis())
+            }
+            db.insertWithOnConflict(
+                "wallpaper_tags",
+                null,
+                values,
+                SQLiteDatabase.CONFLICT_IGNORE,
+            )
+        } else {
+            db.delete(
+                "wallpaper_tags",
+                "fingerprint = ? AND tag_id = ?",
+                arrayOf(fingerprint, tagId),
+            )
+        }
+    }
+
     data class CachedFileMeta(
         val fingerprint: String,
         val sizeBytes: Long,
@@ -384,7 +513,7 @@ class WallAuditionDatabase private constructor(
 
     companion object {
         private const val DATABASE_NAME = "wallaudition.db"
-        private const val DATABASE_VERSION = 1
+        private const val DATABASE_VERSION = 2
 
         @Volatile
         private var instance: WallAuditionDatabase? = null

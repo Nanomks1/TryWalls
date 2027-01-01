@@ -30,6 +30,30 @@ object SoftwareBlur {
         boxBlur(source, radius, passes = 3)
     }
 
+    /**
+     * Blurs an already-decoded bitmap on a downscaled copy without recycling
+     * the caller's source bitmap (safe for the live wallpaper engine).
+     */
+    suspend fun blurBitmap(
+        source: Bitmap,
+        amount: Float,
+    ): Bitmap? = withContext(Dispatchers.Default) {
+        if (source.isRecycled) return@withContext null
+        val clamped = amount.coerceIn(0f, 1f)
+        if (clamped <= 0.01f) return@withContext null
+        val longest = max(source.width, source.height).coerceAtLeast(1)
+        val scale = MAX_PREVIEW_SIDE.toFloat() / longest.toFloat()
+        val working = if (scale < 1f) {
+            val w = (source.width * scale).roundToInt().coerceAtLeast(1)
+            val h = (source.height * scale).roundToInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(source, w, h, true)
+        } else {
+            source.copy(Bitmap.Config.ARGB_8888, false)
+        } ?: return@withContext null
+        val radius = (clamped * MAX_RADIUS).roundToInt().coerceIn(1, MAX_RADIUS)
+        boxBlur(working, radius, passes = 3)
+    }
+
     private fun decodeDownsampled(
         context: Context,
         uri: Uri,

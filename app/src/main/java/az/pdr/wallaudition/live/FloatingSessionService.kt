@@ -7,11 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.content.res.ColorStateList
-import android.graphics.Color
-import android.graphics.PixelFormat
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
@@ -23,13 +19,15 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
-import android.widget.SeekBar
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.res.ResourcesCompat
 import az.pdr.wallaudition.MainActivity
 import az.pdr.wallaudition.R
+import az.pdr.wallaudition.editor.CropMath
 import az.pdr.wallaudition.sorting.Decision
+import az.pdr.wallaudition.tags.TagLabelHelper
+import az.pdr.wallaudition.tags.WallpaperTag
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -42,12 +40,11 @@ import kotlin.math.roundToInt
 
 /**
  * Foreground service hosting:
- * 1) Persistent silent lock-screen notification (Previous / Next / Stop), since
- *    Android hides floating overlay windows above the lock screen.
- * 2) Customizable, draggable, edge-snapping, collapsible horizontal floating bar
- *    themed to match WallAudition's calm olive dark-neutral identity and RTL layout.
- *    Supports opacity (30%–100%), size presets, 1-row/2-row layout, 3-second Peek,
- *    optional haptics, inline Honest/Fast & Fixed/Scroll toggles, and position memory.
+ * 1) Persistent silent lock-screen notification (Previous / Next / Stop).
+ * 2) Draggable, edge-snapping, collapsible floating bar with a clean 4-button
+ *    top row (Edit · Play/Pause · Options · Stop) and three modular inline
+ *    drawers built by FloatingBarDrawers. Dragging is strictly isolated to
+ *    the top bar header/counter and collapsed bubble.
  */
 class FloatingSessionService : Service() {
 
@@ -55,29 +52,27 @@ class FloatingSessionService : Service() {
     private lateinit var controller: LiveSessionController
     private lateinit var windowManager: WindowManager
     private lateinit var notificationManager: NotificationManager
+    private lateinit var drawers: FloatingBarDrawers
 
     private var stateJob: Job? = null
     private var peekJob: Job? = null
     private var overlayView: View? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var isCollapsed: Boolean = false
-    private var optionsOpen: Boolean = false
+    private var activeDrawer: ActiveDrawer = ActiveDrawer.NONE
     private var renderedSize: FloatingBarSize = FloatingBarSize.NORMAL
     private var renderedUtilityRow: Boolean = true
+    private var renderedTagSignature: String = ""
     private var fontMedium: Typeface? = null
 
     private var positionLabel: TextView? = null
-    private var undoButton: TextView? = null
-    private var undoDrawerButton: TextView? = null
-    private var colorModeButton: TextView? = null
-    private var scrollModeButton: TextView? = null
-    private var sizeButton: TextView? = null
-    private var rowModeButton: TextView? = null
-    private var hapticsButton: TextView? = null
-    private var opacityLabel: TextView? = null
+    private var editToggleButton: TextView? = null
+    private var playToggleButton: TextView? = null
     private var optionsToggleButton: TextView? = null
-    private var optionsDrawer: View? = null
     private var bubbleText: TextView? = null
+    private var optionsRefs: OptionsDrawerRefs? = null
+    private var editRefs: EditDrawerRefs? = null
+    private var tagsRefs: TagsDrawerRefs? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -87,6 +82,7 @@ class FloatingSessionService : Service() {
         fontMedium = runCatching {
             ResourcesCompat.getFont(this, R.font.ibm_plex_sans_arabic_medium)
         }.getOrNull()
+        drawers = FloatingBarDrawers(this, fontMedium)
         isCollapsed = controller.state.value.barSettings.lastCollapsed
         createNotificationChannel()
     }
@@ -150,10 +146,8 @@ class FloatingSessionService : Service() {
     }
 
     private fun ensureOverlayAttached() {
-        if (!Settings.canDrawOverlays(this)) return
-        if (overlayView != null) return
-        val saved = controller.state.value.barSettings
-        attachOverlay(collapsed = saved.lastCollapsed, persistState = false)
+        if (!Settings.canDrawOverlays(this) || overlayView != null) return
+        attachOverlay(collapsed = controller.state.value.barSettings.lastCollapsed, persistState = false)
     }
 
     private fun attachOverlay(collapsed: Boolean, persistState: Boolean = true) {
@@ -164,6 +158,7 @@ class FloatingSessionService : Service() {
         val settings = controller.state.value.barSettings
         renderedSize = settings.size
         renderedUtilityRow = settings.showUtilityRow
+        renderedTagSignature = ""
 
         val view = if (collapsed) buildBubbleView(settings) else buildExpandedBarView(settings)
         val display = resources.displayMetrics
@@ -171,7 +166,7 @@ class FloatingSessionService : Service() {
         val baseX = when {
             oldParams != null -> oldParams.x
             settings.lastX >= 0 -> settings.lastX
-            else -> if (collapsed) display.widthPixels - dp(80) else dp(10)
+            else -> if (collapsed) display.widthPixels - drawers.dp(80) else drawers.dp(10)
         }
         val baseY = when {
             oldParams != null -> oldParams.y
@@ -180,20 +175,19 @@ class FloatingSessionService : Service() {
         }
 
         val params = WindowManager.LayoutParams(
-            if (collapsed) WindowManager.LayoutParams.WRAP_CONTENT else (display.widthPixels - dp(20)),
+            if (collapsed) WindowManager.LayoutParams.WRAP_CONTENT else (display.widthPixels - drawers.dp(20)),
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            PixelFormat.TRANSLUCENT,
+            android.graphics.PixelFormat.TRANSLUCENT,
         ).apply {
-            // Physical LEFT keeps drag and edge-snapping coordinates identical in LTR and RTL.
             gravity = Gravity.TOP or Gravity.LEFT
             x = if (collapsed) {
-                if (baseX < display.widthPixels / 2) dp(8) else (display.widthPixels - dp(80)).coerceAtLeast(0)
+                if (baseX < display.widthPixels / 2) drawers.dp(8) else (display.widthPixels - drawers.dp(80)).coerceAtLeast(0)
             } else {
-                dp(10)
+                drawers.dp(10)
             }
-            y = baseY.coerceIn(dp(36), (display.heightPixels - dp(160)).coerceAtLeast(dp(36)))
+            y = baseY.coerceIn(drawers.dp(36), (display.heightPixels - drawers.dp(160)).coerceAtLeast(drawers.dp(36)))
         }
 
         view.alpha = settings.opacity.coerceIn(FloatingBarSettings.MIN_OPACITY, FloatingBarSettings.MAX_OPACITY)
@@ -206,33 +200,19 @@ class FloatingSessionService : Service() {
         }
     }
 
-    private fun triggerPeek() {
-        val target = overlayView ?: return
-        peekJob?.cancel()
-        target.visibility = View.GONE
-        peekJob = serviceScope.launch {
-            delay(LiveSessionLogic.PEEK_DURATION_MS)
-            overlayView?.visibility = View.VISIBLE
-        }
-    }
-
     private fun removeOverlay() {
         peekJob?.cancel()
         val view = overlayView ?: return
         runCatching { windowManager.removeView(view) }
         overlayView = null
         positionLabel = null
-        undoButton = null
-        undoDrawerButton = null
-        colorModeButton = null
-        scrollModeButton = null
-        sizeButton = null
-        rowModeButton = null
-        hapticsButton = null
-        opacityLabel = null
+        editToggleButton = null
+        playToggleButton = null
         optionsToggleButton = null
-        optionsDrawer = null
         bubbleText = null
+        optionsRefs = null
+        editRefs = null
+        tagsRefs = null
     }
 
     private fun teardownAndStop() {
@@ -242,6 +222,7 @@ class FloatingSessionService : Service() {
     }
 
     private fun buildExpandedBarView(settings: FloatingBarSettings): View {
+        val dp = { v: Int -> drawers.dp(v) }
         val pad = when (settings.size) {
             FloatingBarSize.COMPACT -> dp(6)
             FloatingBarSize.NORMAL -> dp(8)
@@ -267,10 +248,10 @@ class FloatingSessionService : Service() {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_LOCALE
             setPadding(pad, pad, pad, pad)
-            background = roundedRect(COLOR_PANEL, dp(18).toFloat(), COLOR_BORDER)
+            background = drawers.roundedRect(BarPalette.PANEL, dp(18).toFloat(), BarPalette.BORDER)
         }
 
-        // Top compact utility strip (drag handle + single-line uniform-height buttons)
+        // Top row: counter/target (drag handle) + strictly 4 pills (Edit · Play/Pause · Options · Stop)
         if (settings.showUtilityRow) {
             val topRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -278,69 +259,57 @@ class FloatingSessionService : Service() {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply {
-                    bottomMargin = dp(6)
-                }
+                ).apply { bottomMargin = dp(6) }
             }
-            val posLabel = makeLabel("", COLOR_TEXT, smallSp + 0.5f).apply {
+            val posLabel = drawers.label("", BarPalette.TEXT, smallSp + 0.5f).apply {
                 setPadding(dp(4), 0, dp(4), 0)
                 ellipsize = TextUtils.TruncateAt.END
-                layoutParams = LinearLayout.LayoutParams(0, pillHeight, 1f).apply {
-                    gravity = Gravity.CENTER_VERTICAL
-                }
                 gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, pillHeight, 1f)
             }
             positionLabel = posLabel
+            attachDragListener(posLabel, snapToEdge = false)
 
-            val undoBtn = makeTopPill(
-                text = "↩",
-                bgColor = COLOR_CHIP,
-                fgColor = COLOR_TEXT,
-                strokeColor = COLOR_CHIP_BORDER,
-                sizeSp = smallSp + 2f,
-                heightPx = pillHeight,
-                desc = getString(R.string.sorting_undo),
-            ) { v ->
-                maybeHaptic(v)
-                controller.undo()
-            }
-            undoButton = undoBtn
-
-            val peekBtn = makeTopPill(
-                text = getString(R.string.live_bar_peek),
-                bgColor = COLOR_CHIP,
-                fgColor = COLOR_TEXT,
-                strokeColor = COLOR_CHIP_BORDER,
+            val editBtn = drawers.topPill(
+                text = getString(R.string.live_bar_edit),
+                bgColor = BarPalette.CHIP,
+                fgColor = BarPalette.TEXT,
+                strokeColor = BarPalette.CHIP_BORDER,
                 sizeSp = smallSp,
                 heightPx = pillHeight,
-                desc = getString(R.string.live_bar_peek_desc),
-            ) { triggerPeek() }
+                desc = getString(R.string.live_edit_title),
+            ) { toggleDrawer(ActiveDrawer.EDIT) }
+            editToggleButton = editBtn
 
-            val optsBtn = makeTopPill(
+            val playBtn = drawers.topPill(
+                text = "▶",
+                bgColor = BarPalette.CHIP,
+                fgColor = BarPalette.ACCENT,
+                strokeColor = BarPalette.CHIP_BORDER,
+                sizeSp = smallSp + 1f,
+                heightPx = pillHeight,
+                desc = getString(R.string.slideshow_toggle_desc),
+            ) { v ->
+                maybeHaptic(v)
+                controller.toggleSlideshow()
+            }
+            playToggleButton = playBtn
+
+            val optsBtn = drawers.topPill(
                 text = "⚙",
-                bgColor = if (optionsOpen) COLOR_CHIP_ACTIVE else COLOR_CHIP,
-                fgColor = if (optionsOpen) COLOR_ACCENT else COLOR_TEXT,
-                strokeColor = if (optionsOpen) COLOR_ACCENT else COLOR_CHIP_BORDER,
+                bgColor = BarPalette.CHIP,
+                fgColor = BarPalette.TEXT,
+                strokeColor = BarPalette.CHIP_BORDER,
                 sizeSp = smallSp + 2f,
                 heightPx = pillHeight,
                 desc = getString(R.string.live_bar_options),
-            ) { toggleOptionsDrawer() }
+            ) { toggleDrawer(ActiveDrawer.OPTIONS) }
             optionsToggleButton = optsBtn
 
-            val foldBtn = makeTopPill(
-                text = getString(R.string.live_bar_collapse),
-                bgColor = COLOR_CHIP,
-                fgColor = COLOR_TEXT,
-                strokeColor = COLOR_CHIP_BORDER,
-                sizeSp = smallSp,
-                heightPx = pillHeight,
-                desc = getString(R.string.live_bar_collapse),
-            ) { attachOverlay(collapsed = true) }
-
-            val stopBtn = makeTopPill(
+            val stopBtn = drawers.topPill(
                 text = getString(R.string.live_stop),
-                bgColor = COLOR_REJECT,
-                fgColor = COLOR_ON_DECISION,
+                bgColor = BarPalette.REJECT,
+                fgColor = BarPalette.ON_DECISION,
                 strokeColor = null,
                 sizeSp = smallSp,
                 heightPx = pillHeight,
@@ -348,16 +317,15 @@ class FloatingSessionService : Service() {
             ) { controller.stopSession() }
 
             topRow.addView(posLabel)
-            topRow.addView(undoBtn, topPillParams(heightPx = pillHeight, marginStart = dp(4)))
-            topRow.addView(peekBtn, topPillParams(heightPx = pillHeight, marginStart = dp(4)))
-            topRow.addView(optsBtn, topPillParams(heightPx = pillHeight, marginStart = dp(4)))
-            topRow.addView(foldBtn, topPillParams(heightPx = pillHeight, marginStart = dp(4)))
-            topRow.addView(stopBtn, topPillParams(heightPx = pillHeight, marginStart = dp(4)))
+            topRow.addView(editBtn, topPillParams(pillHeight, dp(4)))
+            topRow.addView(playBtn, topPillParams(pillHeight, dp(4)))
+            topRow.addView(optsBtn, topPillParams(pillHeight, dp(4)))
+            topRow.addView(stopBtn, topPillParams(pillHeight, dp(4)))
             attachDragListener(topRow, snapToEdge = false)
             root.addView(topRow)
         }
 
-        // Bottom rapid decision + prev/next strip
+        // Action row: Prev · Reject · Maybe · Keep · Next (+ slim Options drag handle in 1-row mode)
         val bottomRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -366,343 +334,180 @@ class FloatingSessionService : Service() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             )
         }
-        val prevBtn = makeActionButton(
-            text = getString(R.string.live_prev),
-            bgColor = COLOR_CHIP,
-            fgColor = COLOR_TEXT,
-            strokeColor = COLOR_CHIP_BORDER,
-            sizeSp = actionSp,
-            heightPx = pillHeight,
-        ) { controller.previous() }
-        val rejectBtn = makeActionButton(
-            text = getString(R.string.decision_reject),
-            bgColor = COLOR_REJECT,
-            fgColor = COLOR_ON_DECISION,
-            strokeColor = null,
-            sizeSp = actionSp,
-            heightPx = pillHeight,
-        ) { v ->
+        val prevBtn = drawers.actionButton(getString(R.string.live_prev), BarPalette.CHIP, BarPalette.TEXT, BarPalette.CHIP_BORDER, actionSp, pillHeight) {
+            controller.onBarTouched()
+            controller.previous()
+        }
+        val rejectBtn = drawers.actionButton(getString(R.string.decision_reject), BarPalette.REJECT, BarPalette.ON_DECISION, null, actionSp, pillHeight) { v ->
             maybeHaptic(v)
             controller.decide(Decision.REJECT)
         }
-        val maybeBtn = makeActionButton(
-            text = getString(R.string.decision_maybe),
-            bgColor = COLOR_MAYBE,
-            fgColor = COLOR_ON_DECISION,
-            strokeColor = null,
-            sizeSp = actionSp,
-            heightPx = pillHeight,
-        ) { v ->
+        val maybeBtn = drawers.actionButton(getString(R.string.decision_maybe), BarPalette.MAYBE, BarPalette.ON_DECISION, null, actionSp, pillHeight) { v ->
             maybeHaptic(v)
             controller.decide(Decision.MAYBE)
         }
-        val keepBtn = makeActionButton(
-            text = getString(R.string.decision_keep),
-            bgColor = COLOR_KEEP,
-            fgColor = COLOR_ON_DECISION,
-            strokeColor = null,
-            sizeSp = actionSp,
-            heightPx = pillHeight,
-        ) { v ->
+        val keepBtn = drawers.actionButton(getString(R.string.decision_keep), BarPalette.KEEP, BarPalette.ON_DECISION, null, actionSp, pillHeight) { v ->
             maybeHaptic(v)
             controller.decide(Decision.KEEP)
         }
-        val nextBtn = makeActionButton(
-            text = getString(R.string.live_next),
-            bgColor = COLOR_CHIP,
-            fgColor = COLOR_TEXT,
-            strokeColor = COLOR_CHIP_BORDER,
-            sizeSp = actionSp,
-            heightPx = pillHeight,
-        ) { controller.next() }
+        val nextBtn = drawers.actionButton(getString(R.string.live_next), BarPalette.CHIP, BarPalette.TEXT, BarPalette.CHIP_BORDER, actionSp, pillHeight) {
+            controller.onBarTouched()
+            controller.next()
+        }
 
-        bottomRow.addView(prevBtn, weightedParams(weight = 0.85f, heightPx = pillHeight, endMargin = dp(4)))
-        bottomRow.addView(rejectBtn, weightedParams(weight = 1f, heightPx = pillHeight, endMargin = dp(4)))
-        bottomRow.addView(maybeBtn, weightedParams(weight = 1f, heightPx = pillHeight, endMargin = dp(4)))
-        bottomRow.addView(keepBtn, weightedParams(weight = 1f, heightPx = pillHeight, endMargin = dp(4)))
-        bottomRow.addView(nextBtn, weightedParams(weight = 0.85f, heightPx = pillHeight, endMargin = if (settings.showUtilityRow) 0 else dp(4)))
+        bottomRow.addView(prevBtn, weightedParams(0.85f, pillHeight, dp(4)))
+        bottomRow.addView(rejectBtn, weightedParams(1f, pillHeight, dp(4)))
+        bottomRow.addView(maybeBtn, weightedParams(1f, pillHeight, dp(4)))
+        bottomRow.addView(keepBtn, weightedParams(1f, pillHeight, dp(4)))
+        bottomRow.addView(nextBtn, weightedParams(0.85f, pillHeight, if (settings.showUtilityRow) 0 else dp(4)))
 
         if (!settings.showUtilityRow) {
-            val slimOptsBtn = makeTopPill(
+            val slimOptsBtn = drawers.topPill(
                 text = "⚙",
-                bgColor = if (optionsOpen) COLOR_CHIP_ACTIVE else COLOR_CHIP,
-                fgColor = if (optionsOpen) COLOR_ACCENT else COLOR_TEXT,
-                strokeColor = if (optionsOpen) COLOR_ACCENT else COLOR_CHIP_BORDER,
+                bgColor = BarPalette.CHIP,
+                fgColor = BarPalette.TEXT,
+                strokeColor = BarPalette.CHIP_BORDER,
                 sizeSp = smallSp + 2f,
                 heightPx = pillHeight,
                 desc = getString(R.string.live_bar_options),
-            ) { toggleOptionsDrawer() }
+            ) { toggleDrawer(ActiveDrawer.OPTIONS) }
             optionsToggleButton = slimOptsBtn
-            attachDragListener(slimOptsBtn, snapToEdge = false) { toggleOptionsDrawer() }
-            bottomRow.addView(slimOptsBtn, topPillParams(heightPx = pillHeight, marginStart = 0))
-            attachDragListener(bottomRow, snapToEdge = false)
+            attachDragListener(slimOptsBtn, snapToEdge = false) { toggleDrawer(ActiveDrawer.OPTIONS) }
+            bottomRow.addView(slimOptsBtn, topPillParams(pillHeight, 0))
         }
         root.addView(bottomRow)
 
-        // Inline collapsible customization drawer
-        val drawer = buildOptionsDrawer(settings, smallSp, pillHeight).apply {
-            visibility = if (optionsOpen) View.VISIBLE else View.GONE
-        }
-        optionsDrawer = drawer
-        root.addView(drawer)
+        // Drawer 1: Options
+        val opts = drawers.buildOptionsDrawer(
+            settings = settings,
+            sizeSp = smallSp,
+            pillHeight = pillHeight,
+            callbacks = object : FloatingBarDrawers.OptionsCallbacks {
+                override fun onUndo(view: View) {
+                    maybeHaptic(view)
+                    controller.undo()
+                }
+                override fun onOpenTags() = toggleDrawer(ActiveDrawer.TAGS)
+                override fun onPeek() = triggerPeek()
+                override fun onFold() = attachOverlay(collapsed = true)
+                override fun onOpacityChanged(opacity: Float) {
+                    overlayView?.alpha = opacity
+                    optionsRefs?.opacityLabel?.text = getString(R.string.live_bar_opacity, (opacity * 100f).roundToInt())
+                    controller.updateBarOpacity(opacity)
+                }
+                override fun onToggleColorMode() = controller.toggleColorMode()
+                override fun onToggleScrollMode() = controller.toggleScrollMode()
+                override fun onToggleUtilityRow() = controller.toggleUtilityRow()
+                override fun onCycleSize() = controller.cycleBarSize()
+                override fun onToggleHaptics(view: View) {
+                    controller.toggleHaptics()
+                    maybeHaptic(view)
+                }
+                override fun onOpenFullSettings() = openMainScreen(MainActivity.EXTRA_OPEN_SETTINGS)
+                override fun onOpenEdit() = toggleDrawer(ActiveDrawer.EDIT)
+                override fun onToggleSlideshow() = controller.toggleSlideshow()
+                override fun onStop() = controller.stopSession()
+            },
+        )
+        opts.root.visibility = if (activeDrawer == ActiveDrawer.OPTIONS) View.VISIBLE else View.GONE
+        optionsRefs = opts
+        root.addView(opts.root)
+
+        // Drawer 2: Live Edit (dim, blur, zoom, pan)
+        val edits = drawers.buildEditDrawer(
+            sizeSp = smallSp,
+            pillHeight = pillHeight,
+            getEdit = { controller.state.value.currentEdit },
+            onEditChanged = { controller.updateCurrentEdit(it) },
+            onReset = { controller.resetCurrentEdit() },
+        )
+        edits.root.visibility = if (activeDrawer == ActiveDrawer.EDIT) View.VISIBLE else View.GONE
+        editRefs = edits
+        root.addView(edits.root)
+
+        // Drawer 3: Tags
+        val tags = drawers.buildTagsDrawer(
+            sizeSp = smallSp,
+            pillHeight = pillHeight,
+            onManageTags = { openMainScreen(MainActivity.EXTRA_OPEN_TAGS) },
+        )
+        tags.root.visibility = if (activeDrawer == ActiveDrawer.TAGS) View.VISIBLE else View.GONE
+        tagsRefs = tags
+        root.addView(tags.root)
 
         return root
     }
 
-    private fun buildOptionsDrawer(
-        settings: FloatingBarSettings,
-        sizeSp: Float,
-        pillHeight: Int,
-    ): View {
-        val drawer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(4), dp(8), dp(4), dp(2))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            )
-        }
-
-        val divider = View(this).apply {
-            setBackgroundColor(COLOR_CHIP_BORDER)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(1),
-            ).apply {
-                bottomMargin = dp(8)
-            }
-        }
-        drawer.addView(divider)
-
-        // Opacity slider row (30% - 100%)
-        val opRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                bottomMargin = dp(6)
-            }
-        }
-        val opLabel = makeLabel("", COLOR_TEXT, sizeSp + 0.5f).apply {
-            setPadding(dp(4), 0, dp(8), 0)
-        }
-        opacityLabel = opLabel
-
-        val seekBar = SeekBar(this).apply {
-            max = 70
-            progress = ((settings.opacity - FloatingBarSettings.MIN_OPACITY) * 100f).roundToInt().coerceIn(0, 70)
-            progressTintList = ColorStateList.valueOf(COLOR_ACCENT)
-            thumbTintList = ColorStateList.valueOf(COLOR_ACCENT)
-            progressBackgroundTintList = ColorStateList.valueOf(COLOR_CHIP_BORDER)
-            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
-            contentDescription = getString(R.string.live_bar_opacity_desc)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
-                    if (!fromUser) return
-                    val nextOpacity = (FloatingBarSettings.MIN_OPACITY + value / 100f)
-                        .coerceIn(FloatingBarSettings.MIN_OPACITY, FloatingBarSettings.MAX_OPACITY)
-                    overlayView?.alpha = nextOpacity
-                    opacityLabel?.text = getString(
-                        R.string.live_bar_opacity,
-                        (nextOpacity * 100f).roundToInt(),
-                    )
-                    controller.updateBarOpacity(nextOpacity)
-                }
-
-                override fun onStartTrackingTouch(bar: SeekBar?) = Unit
-                override fun onStopTrackingTouch(bar: SeekBar?) = Unit
-            })
-        }
-        opRow.addView(opLabel)
-        opRow.addView(seekBar)
-        drawer.addView(opRow)
-
-        // Mode toggles row
-        val modesRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                bottomMargin = dp(6)
-            }
-        }
-        val colorBtn = makeActionButton(
-            text = "",
-            bgColor = COLOR_CHIP,
-            fgColor = COLOR_ACCENT,
-            strokeColor = COLOR_CHIP_BORDER,
-            sizeSp = sizeSp,
-            heightPx = pillHeight,
-        ) { controller.toggleColorMode() }
-        colorModeButton = colorBtn
-
-        val scrollBtn = makeActionButton(
-            text = "",
-            bgColor = COLOR_CHIP,
-            fgColor = COLOR_TEXT,
-            strokeColor = COLOR_CHIP_BORDER,
-            sizeSp = sizeSp,
-            heightPx = pillHeight,
-        ) { controller.toggleScrollMode() }
-        scrollModeButton = scrollBtn
-
-        val rowBtn = makeActionButton(
-            text = "",
-            bgColor = COLOR_CHIP,
-            fgColor = COLOR_TEXT,
-            strokeColor = COLOR_CHIP_BORDER,
-            sizeSp = sizeSp,
-            heightPx = pillHeight,
-        ) { controller.toggleUtilityRow() }
-        rowModeButton = rowBtn
-
-        modesRow.addView(colorBtn, weightedParams(1f, pillHeight, dp(4)))
-        modesRow.addView(scrollBtn, weightedParams(1f, pillHeight, dp(4)))
-        modesRow.addView(rowBtn, weightedParams(1f, pillHeight, 0))
-        drawer.addView(modesRow)
-
-        // Size + Haptics row
-        val prefsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            )
-        }
-        val sizeBtn = makeActionButton(
-            text = "",
-            bgColor = COLOR_CHIP,
-            fgColor = COLOR_TEXT,
-            strokeColor = COLOR_CHIP_BORDER,
-            sizeSp = sizeSp,
-            heightPx = pillHeight,
-        ) { controller.cycleBarSize() }
-        sizeButton = sizeBtn
-
-        val hapticBtn = makeActionButton(
-            text = "",
-            bgColor = COLOR_CHIP,
-            fgColor = COLOR_TEXT,
-            strokeColor = COLOR_CHIP_BORDER,
-            sizeSp = sizeSp,
-            heightPx = pillHeight,
-        ) { v ->
-            controller.toggleHaptics()
-            maybeHaptic(v)
-        }
-        hapticsButton = hapticBtn
-
-        prefsRow.addView(sizeBtn, weightedParams(1f, pillHeight, dp(4)))
-        prefsRow.addView(hapticBtn, weightedParams(1f, pillHeight, 0))
-        drawer.addView(prefsRow)
-
-        // Extra quick controls row visible when in 1-row slim mode
-        if (!settings.showUtilityRow) {
-            val slimActionsRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply {
-                    topMargin = dp(6)
-                }
-            }
-            val undoBtn = makeActionButton(
-                text = getString(R.string.sorting_undo),
-                bgColor = COLOR_CHIP,
-                fgColor = COLOR_TEXT,
-                strokeColor = COLOR_CHIP_BORDER,
-                sizeSp = sizeSp,
-                heightPx = pillHeight,
-            ) { v ->
-                maybeHaptic(v)
-                controller.undo()
-            }
-            undoDrawerButton = undoBtn
-
-            val peekBtn = makeActionButton(
-                text = getString(R.string.live_bar_peek),
-                bgColor = COLOR_CHIP,
-                fgColor = COLOR_TEXT,
-                strokeColor = COLOR_CHIP_BORDER,
-                sizeSp = sizeSp,
-                heightPx = pillHeight,
-            ) { triggerPeek() }
-
-            val foldBtn = makeActionButton(
-                text = getString(R.string.live_bar_collapse),
-                bgColor = COLOR_CHIP,
-                fgColor = COLOR_TEXT,
-                strokeColor = COLOR_CHIP_BORDER,
-                sizeSp = sizeSp,
-                heightPx = pillHeight,
-            ) { attachOverlay(collapsed = true) }
-
-            val stopBtn = makeActionButton(
-                text = getString(R.string.live_stop),
-                bgColor = COLOR_REJECT,
-                fgColor = COLOR_ON_DECISION,
-                strokeColor = null,
-                sizeSp = sizeSp,
-                heightPx = pillHeight,
-            ) { controller.stopSession() }
-
-            slimActionsRow.addView(undoBtn, weightedParams(1f, pillHeight, dp(4)))
-            slimActionsRow.addView(peekBtn, weightedParams(1f, pillHeight, dp(4)))
-            slimActionsRow.addView(foldBtn, weightedParams(1f, pillHeight, dp(4)))
-            slimActionsRow.addView(stopBtn, weightedParams(1f, pillHeight, 0))
-            drawer.addView(slimActionsRow)
-        }
-
-        return drawer
-    }
-
-    private fun toggleOptionsDrawer() {
-        optionsOpen = !optionsOpen
-        optionsDrawer?.visibility = if (optionsOpen) View.VISIBLE else View.GONE
-        optionsToggleButton?.apply {
-            setTextColor(if (optionsOpen) COLOR_ACCENT else COLOR_TEXT)
-            background = roundedRect(
-                color = if (optionsOpen) COLOR_CHIP_ACTIVE else COLOR_CHIP,
-                radiusPx = dp(10).toFloat(),
-                strokeColor = if (optionsOpen) COLOR_ACCENT else COLOR_CHIP_BORDER,
-            )
-        }
-    }
-
     private fun buildBubbleView(settings: FloatingBarSettings): View {
+        val dp = { v: Int -> drawers.dp(v) }
         val label = TextView(this).apply {
             text = getString(R.string.live_bubble_label)
-            setTextColor(COLOR_ON_ACCENT)
+            setTextColor(BarPalette.ON_ACCENT)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = fontMedium
             gravity = Gravity.CENTER
             minWidth = dp(56)
             minHeight = dp(48)
             setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = roundedRect(COLOR_ACCENT, dp(24).toFloat(), COLOR_PANEL)
+            background = drawers.roundedRect(BarPalette.ACCENT, dp(24).toFloat(), BarPalette.PANEL)
             contentDescription = getString(R.string.live_bar_expand)
             alpha = settings.opacity.coerceIn(FloatingBarSettings.MIN_OPACITY, FloatingBarSettings.MAX_OPACITY)
         }
         bubbleText = label
-        attachDragListener(
-            view = label,
-            snapToEdge = true,
-            onClick = { attachOverlay(collapsed = false) },
-        )
+        attachDragListener(label, snapToEdge = true) { attachOverlay(collapsed = false) }
         return label
+    }
+
+    private fun toggleDrawer(target: ActiveDrawer) {
+        val next = if (activeDrawer == target) ActiveDrawer.NONE else target
+        activeDrawer = next
+        if (next != ActiveDrawer.NONE) {
+            controller.onDrawerOpened()
+        }
+        optionsRefs?.root?.visibility = if (next == ActiveDrawer.OPTIONS) View.VISIBLE else View.GONE
+        editRefs?.root?.visibility = if (next == ActiveDrawer.EDIT) View.VISIBLE else View.GONE
+        tagsRefs?.root?.visibility = if (next == ActiveDrawer.TAGS) View.VISIBLE else View.GONE
+        styleTogglePill(editToggleButton, next == ActiveDrawer.EDIT, defaultText = BarPalette.TEXT)
+        styleTogglePill(optionsToggleButton, next == ActiveDrawer.OPTIONS || next == ActiveDrawer.TAGS, defaultText = BarPalette.TEXT)
+        if (next == ActiveDrawer.TAGS) {
+            renderedTagSignature = ""
+            updateOverlayUi(controller.state.value)
+        }
+    }
+
+    private fun styleTogglePill(button: TextView?, active: Boolean, defaultText: Int) {
+        button ?: return
+        button.setTextColor(if (active) BarPalette.ACCENT else defaultText)
+        button.background = drawers.roundedRect(
+            color = if (active) BarPalette.CHIP_ACTIVE else BarPalette.CHIP,
+            radiusPx = drawers.dp(10).toFloat(),
+            strokeColor = if (active) BarPalette.ACCENT else BarPalette.CHIP_BORDER,
+        )
+    }
+
+    private fun triggerPeek() {
+        val target = overlayView ?: return
+        peekJob?.cancel()
+        target.visibility = View.GONE
+        peekJob = serviceScope.launch {
+            delay(LiveSessionLogic.PEEK_DURATION_MS)
+            overlayView?.visibility = View.VISIBLE
+        }
+    }
+
+    private fun openMainScreen(extraKey: String) {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(extraKey, true)
+        }
+        runCatching { startActivity(intent) }
     }
 
     private fun updateOverlayUi(state: LiveSessionState) {
         val total = state.items.size
         val pos = if (total > 0) state.currentIndex + 1 else 0
         val settings = state.barSettings
+        val targetName = TagLabelHelper.targetLabel(this, state.target)
         val decisionSuffix = state.currentDecision?.let {
             " · " + getString(
                 when (it) {
@@ -712,38 +517,107 @@ class FloatingSessionService : Service() {
                 },
             )
         } ?: ""
-        positionLabel?.text = getString(R.string.library_position, pos, total) + decisionSuffix
+        positionLabel?.text = "$pos/$total · $targetName$decisionSuffix"
         bubbleText?.text = "$pos/$total"
-        overlayView?.alpha = settings.opacity.coerceIn(
-            FloatingBarSettings.MIN_OPACITY,
-            FloatingBarSettings.MAX_OPACITY,
+        overlayView?.alpha = settings.opacity.coerceIn(FloatingBarSettings.MIN_OPACITY, FloatingBarSettings.MAX_OPACITY)
+
+        // Slideshow button state
+        val isPlaying = state.slideshowStatus == SlideshowStatus.PLAYING
+        val canPlay = state.canPlaySlideshow
+        playToggleButton?.apply {
+            text = if (isPlaying) "⏸" else "▶"
+            alpha = if (canPlay) 1f else 0.4f
+            isEnabled = canPlay
+        }
+        styleTogglePill(
+            editToggleButton,
+            activeDrawer == ActiveDrawer.EDIT,
+            defaultText = if (!state.currentEdit.isDefault) BarPalette.ACCENT else BarPalette.TEXT,
         )
-        undoButton?.visibility = if (state.canUndo) View.VISIBLE else View.GONE
-        undoDrawerButton?.visibility = if (state.canUndo) View.VISIBLE else View.GONE
-        opacityLabel?.text = getString(
-            R.string.live_bar_opacity,
-            (settings.opacity * 100f).roundToInt(),
+        styleTogglePill(
+            optionsToggleButton,
+            activeDrawer == ActiveDrawer.OPTIONS || activeDrawer == ActiveDrawer.TAGS,
+            defaultText = BarPalette.TEXT,
         )
-        colorModeButton?.text = getString(
-            if (state.colorMode == ColorUpdateMode.FAST) R.string.live_color_fast else R.string.live_color_honest,
-        )
-        scrollModeButton?.text = getString(
-            if (state.scrollMode == ScrollMode.CENTERED) R.string.live_scroll_centered else R.string.live_scroll_moving,
-        )
-        rowModeButton?.text = getString(
-            if (settings.showUtilityRow) R.string.live_bar_two_rows else R.string.live_bar_one_row,
-        )
-        sizeButton?.text = getString(
-            when (settings.size) {
-                FloatingBarSize.COMPACT -> R.string.live_bar_size_compact
-                FloatingBarSize.NORMAL -> R.string.live_bar_size_normal
-                FloatingBarSize.LARGE -> R.string.live_bar_size_large
-            },
-        )
-        hapticsButton?.text = getString(
-            if (settings.hapticsEnabled) R.string.live_bar_haptics_on else R.string.live_bar_haptics_off,
-        )
+
+        // Options drawer sync
+        optionsRefs?.apply {
+            undoBtn.visibility = if (state.canUndo) View.VISIBLE else View.GONE
+            opacityLabel.text = getString(R.string.live_bar_opacity, (settings.opacity * 100f).roundToInt())
+            val expectedOp = ((settings.opacity - FloatingBarSettings.MIN_OPACITY) * 100f).roundToInt().coerceIn(0, 70)
+            if (opacitySeekBar.progress != expectedOp) opacitySeekBar.progress = expectedOp
+            colorModeBtn.text = getString(
+                if (state.colorMode == ColorUpdateMode.FAST) R.string.live_color_fast else R.string.live_color_honest,
+            )
+            scrollModeBtn.text = getString(
+                if (state.scrollMode == ScrollMode.CENTERED) R.string.live_scroll_centered else R.string.live_scroll_moving,
+            )
+            rowModeBtn.text = getString(
+                if (settings.showUtilityRow) R.string.live_bar_two_rows else R.string.live_bar_one_row,
+            )
+            sizeBtn.text = getString(
+                when (settings.size) {
+                    FloatingBarSize.COMPACT -> R.string.live_bar_size_compact
+                    FloatingBarSize.NORMAL -> R.string.live_bar_size_normal
+                    FloatingBarSize.LARGE -> R.string.live_bar_size_large
+                },
+            )
+            hapticsBtn.text = getString(
+                if (settings.hapticsEnabled) R.string.live_bar_haptics_on else R.string.live_bar_haptics_off,
+            )
+            slimPlayBtn?.apply {
+                text = getString(if (isPlaying) R.string.slideshow_pause_short else R.string.slideshow_play_short)
+                isEnabled = canPlay
+                alpha = if (canPlay) 1f else 0.4f
+            }
+        }
+
+        // Live Edit drawer sync
+        editRefs?.apply {
+            val resolved = state.currentResolvedEdit
+            val edit = CropMath.clamp(resolved.edit)
+            val dimPct = (edit.dim * 100f).roundToInt().coerceIn(0, 80)
+            val blurStep = (edit.blur * 20f).roundToInt().coerceIn(0, 20)
+            val zoomPct = ((edit.scale - 1f) * 100f).roundToInt().coerceIn(0, 200)
+            dimLabel.text = "${getString(R.string.editor_dim)} $dimPct%"
+            blurLabel.text = "${getString(R.string.editor_blur)} ${blurStep * 5}%"
+            zoomLabel.text = "${getString(R.string.editor_zoom)} ${"%.1f".format(edit.scale)}×"
+            if (dimSeek.progress != dimPct) dimSeek.progress = dimPct
+            if (blurSeek.progress != blurStep) blurSeek.progress = blurStep
+            if (zoomSeek.progress != zoomPct) zoomSeek.progress = zoomPct
+
+            val zoomed = edit.scale > 1.01f
+            panRow.visibility = if (zoomed) View.VISIBLE else View.GONE
+            if (zoomed) {
+                val maxOff = CropMath.maxOffsetFraction(edit.scale).coerceAtLeast(0.001f)
+                val px = (100 + (edit.offsetX / maxOff * 100f).roundToInt()).coerceIn(0, 200)
+                val py = (100 + (edit.offsetY / maxOff * 100f).roundToInt()).coerceIn(0, 200)
+                if (panXSeek.progress != px) panXSeek.progress = px
+                if (panYSeek.progress != py) panYSeek.progress = py
+            }
+            inheritedBadge.visibility = if (resolved.isInherited) View.VISIBLE else View.GONE
+            resetBtn.visibility = if (!edit.isDefault) View.VISIBLE else View.GONE
+        }
+
+        // Tags drawer chips sync only when tag list or selection changes
+        tagsRefs?.let { refs ->
+            val signature = buildTagSignature(state.tags, state.currentTagIds)
+            if (signature != renderedTagSignature) {
+                renderedTagSignature = signature
+                val sizeSp = when (settings.size) {
+                    FloatingBarSize.COMPACT -> 10.5f
+                    FloatingBarSize.NORMAL -> 11f
+                    FloatingBarSize.LARGE -> 12.5f
+                }
+                drawers.populateTagChips(refs, state.tags, state.currentTagIds, sizeSp) { tagId ->
+                    controller.toggleTagForCurrent(tagId)
+                }
+            }
+        }
     }
+
+    private fun buildTagSignature(tags: List<WallpaperTag>, active: Set<String>): String =
+        tags.joinToString(",") { "${it.id}:${it.name}:${if (it.id in active) 1 else 0}" }
 
     private fun maybeHaptic(view: View) {
         if (controller.state.value.barSettings.hapticsEnabled) {
@@ -767,6 +641,7 @@ class FloatingSessionService : Service() {
             val target = overlayView ?: return@setOnTouchListener false
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
+                    controller.onBarTouched()
                     initialX = params.x
                     initialY = params.y
                     touchX = event.rawX
@@ -777,12 +652,12 @@ class FloatingSessionService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.rawX - touchX).toInt()
                     val dy = (event.rawY - touchY).toInt()
-                    if (abs(dx) > dp(6) || abs(dy) > dp(6)) moved = true
+                    if (abs(dx) > drawers.dp(6) || abs(dy) > drawers.dp(6)) moved = true
                     val display = resources.displayMetrics
                     val maxX = (display.widthPixels - target.width).coerceAtLeast(0)
                     val maxY = (display.heightPixels - target.height).coerceAtLeast(0)
                     params.x = (initialX + dx).coerceIn(0, maxX)
-                    params.y = (initialY + dy).coerceIn(dp(24), maxY)
+                    params.y = (initialY + dy).coerceIn(drawers.dp(24), maxY)
                     runCatching { windowManager.updateViewLayout(target, params) }
                     true
                 }
@@ -793,11 +668,11 @@ class FloatingSessionService : Service() {
                         if (snapToEdge) {
                             val display = resources.displayMetrics
                             val mid = display.widthPixels / 2
-                            val viewW = target.width.coerceAtLeast(dp(56))
+                            val viewW = target.width.coerceAtLeast(drawers.dp(56))
                             params.x = if (params.x + viewW / 2 < mid) {
-                                dp(8)
+                                drawers.dp(8)
                             } else {
-                                (display.widthPixels - viewW - dp(8)).coerceAtLeast(0)
+                                (display.widthPixels - viewW - drawers.dp(8)).coerceAtLeast(0)
                             }
                             runCatching { windowManager.updateViewLayout(target, params) }
                         }
@@ -810,90 +685,13 @@ class FloatingSessionService : Service() {
         }
     }
 
-    private fun makeLabel(text: String, color: Int, sizeSp: Float): TextView =
-        TextView(this).apply {
-            this.text = text
-            setTextColor(color)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
-            typeface = fontMedium
-            maxLines = 1
-        }
-
-    private fun makeTopPill(
-        text: String,
-        bgColor: Int,
-        fgColor: Int,
-        strokeColor: Int?,
-        sizeSp: Float,
-        heightPx: Int,
-        desc: String,
-        onClick: (View) -> Unit,
-    ): TextView = TextView(this).apply {
-        this.text = text
-        setTextColor(fgColor)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
-        typeface = fontMedium
-        gravity = Gravity.CENTER
-        isSingleLine = true
-        maxLines = 1
-        minWidth = dp(48)
-        minHeight = heightPx
-        setPadding(dp(6), 0, dp(6), 0)
-        background = roundedRect(bgColor, dp(10).toFloat(), strokeColor)
-        contentDescription = desc
-        setOnClickListener { onClick(it) }
-    }
-
-    private fun makeActionButton(
-        text: String,
-        bgColor: Int,
-        fgColor: Int,
-        strokeColor: Int?,
-        sizeSp: Float,
-        heightPx: Int,
-        onClick: (View) -> Unit,
-    ): TextView = TextView(this).apply {
-        this.text = text
-        setTextColor(fgColor)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
-        typeface = fontMedium
-        gravity = Gravity.CENTER
-        isSingleLine = true
-        maxLines = 1
-        ellipsize = TextUtils.TruncateAt.END
-        minHeight = heightPx
-        setPadding(dp(4), 0, dp(4), 0)
-        background = roundedRect(bgColor, dp(12).toFloat(), strokeColor)
-        setOnClickListener { onClick(it) }
-    }
-
-    private fun roundedRect(color: Int, radiusPx: Float, strokeColor: Int?): GradientDrawable =
-        GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            setColor(color)
-            cornerRadius = radiusPx
-            if (strokeColor != null) setStroke(dp(1), strokeColor)
-        }
-
     private fun topPillParams(heightPx: Int, marginStart: Int): LinearLayout.LayoutParams =
-        LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            heightPx,
-        ).apply {
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, heightPx).apply {
             this.marginStart = marginStart
         }
 
     private fun weightedParams(weight: Float, heightPx: Int, endMargin: Int): LinearLayout.LayoutParams =
-        LinearLayout.LayoutParams(0, heightPx, weight).apply {
-            this.marginEnd = endMargin
-        }
-
-    private fun dp(value: Int): Int =
-        TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_DIP,
-            value.toFloat(),
-            resources.displayMetrics,
-        ).toInt()
+        LinearLayout.LayoutParams(0, heightPx, weight).apply { this.marginEnd = endMargin }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -912,7 +710,9 @@ class FloatingSessionService : Service() {
     private fun buildNotification(state: LiveSessionState): Notification {
         val total = state.items.size
         val pos = if (total > 0) state.currentIndex + 1 else 0
-        val title = getString(R.string.live_notif_title, pos, total)
+        val playMark = if (state.slideshowStatus == SlideshowStatus.PLAYING) " ▶" else ""
+        val targetName = TagLabelHelper.targetLabel(this, state.target)
+        val title = getString(R.string.live_notif_title, pos, total) + " · $targetName$playMark"
         val body = state.currentWallpaper?.name ?: getString(R.string.app_name)
 
         val openAppIntent = PendingIntent.getActivity(
@@ -921,10 +721,6 @@ class FloatingSessionService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val prevIntent = serviceActionIntent(ACTION_PREV, 1)
-        val nextIntent = serviceActionIntent(ACTION_NEXT, 2)
-        val stopIntent = serviceActionIntent(ACTION_STOP, 3)
-
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(title)
@@ -934,9 +730,9 @@ class FloatingSessionService : Service() {
             .setSilent(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .addAction(0, getString(R.string.live_prev), prevIntent)
-            .addAction(0, getString(R.string.live_next), nextIntent)
-            .addAction(0, getString(R.string.live_stop), stopIntent)
+            .addAction(0, getString(R.string.live_prev), serviceActionIntent(ACTION_PREV, 1))
+            .addAction(0, getString(R.string.live_next), serviceActionIntent(ACTION_NEXT, 2))
+            .addAction(0, getString(R.string.live_stop), serviceActionIntent(ACTION_STOP, 3))
             .build()
     }
 
@@ -956,19 +752,5 @@ class FloatingSessionService : Service() {
 
         private const val CHANNEL_ID = "live_audition_session"
         private const val NOTIFICATION_ID = 4102
-
-        // Matches WallAudition's calm olive dark-neutral palette with distinct button borders.
-        private val COLOR_PANEL = Color.argb(238, 0x17, 0x1A, 0x16)
-        private val COLOR_BORDER = Color.argb(135, 0x8A, 0x91, 0x82)
-        private val COLOR_CHIP = Color.argb(242, 0x30, 0x36, 0x2D)
-        private val COLOR_CHIP_BORDER = Color.argb(130, 0x7A, 0x84, 0x71)
-        private val COLOR_CHIP_ACTIVE = Color.argb(245, 0x3F, 0x4E, 0x34)
-        private val COLOR_TEXT = Color.rgb(0xF0, 0xF2, 0xEE)
-        private val COLOR_ACCENT = Color.rgb(0x8F, 0xAE, 0x6B)
-        private val COLOR_ON_ACCENT = Color.rgb(0x10, 0x12, 0x10)
-        private val COLOR_KEEP = Color.rgb(0x5D, 0x80, 0x40)
-        private val COLOR_MAYBE = Color.rgb(0x9C, 0x7B, 0x3B)
-        private val COLOR_REJECT = Color.rgb(0x94, 0x47, 0x43)
-        private val COLOR_ON_DECISION = Color.rgb(0xFD, 0xF8, 0xF5)
     }
 }

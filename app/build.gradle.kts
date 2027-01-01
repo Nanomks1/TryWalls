@@ -1,28 +1,37 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
     namespace = "az.pdr.trywalls"
-    compileSdk = 36
+    // Compose 1.12+ requires compileSdk 37 and AGP 9.
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "az.pdr.trywalls"
         // Android 10+: needed for the live-wallpaper day/night mode and
         // WallpaperColors dark-text hints (same floor as Dark Mode Live Wallpaper).
         minSdk = 29
-        targetSdk = 36
+        targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
+        // Ship only the two app languages; library translations for every
+        // locale on earth were a large slice of the old 20MB APK.
+        resourceConfigurations += listOf("en", "ar")
     }
 
     buildTypes {
         release {
-            // Signing happens in GitHub Actions with apksigner and repo secrets.
-            isMinifyEnabled = false
-            isShrinkResources = false
+            // R8 shrink + obfuscate: without this, Compose/Material3 ship
+            // whole and an empty app weighs ~20MB. Signing happens in
+            // GitHub Actions with apksigner and repo secrets.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 
@@ -36,17 +45,11 @@ android {
     }
 }
 
-kotlin {
-    compilerOptions {
-        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
-    }
-}
-
 dependencies {
-    implementation("androidx.core:core-ktx:1.16.0")
-    implementation("androidx.activity:activity-compose:1.11.0")
+    implementation("androidx.core:core-ktx:1.20.0")
+    implementation("androidx.activity:activity-compose:1.13.1")
 
-    val composeBom = platform("androidx.compose:compose-bom:2025.12.01")
+    val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")

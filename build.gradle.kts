@@ -1,7 +1,8 @@
-// Versions pinned to a proven stable set (same as the owner's other project):
-// AGP 8.13.2 + Kotlin 2.2.21 + Compose BOM 2025.12.01, compileSdk/targetSdk 36.
+// Latest stable set, verified 2027-01-01 against official sources:
+// AGP 9.5.3 (developer.android.com, 2026-12-11), Kotlin 2.5.0 (JetBrains,
+// 2026-12-02), Compose BOM 2026.12.00 (Android Developers).
+// AGP 9 has built-in Kotlin: org.jetbrains.kotlin.android must NOT be applied.
 plugins {
-    id("com.android.application") version "8.13.2" apply false
-    id("org.jetbrains.kotlin.android") version "2.2.21" apply false
-    id("org.jetbrains.kotlin.plugin.compose") version "2.2.21" apply false
+    id("com.android.application") version "9.5.3" apply false
+    id("org.jetbrains.kotlin.plugin.compose") version "2.5.0" apply false
 }

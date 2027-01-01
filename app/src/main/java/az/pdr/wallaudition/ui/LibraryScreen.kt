@@ -5,6 +5,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -426,6 +430,7 @@ private fun SortingPager(
     var canUndo by remember { mutableStateOf(false) }
     val editStore = remember { EditStore(storeContext) }
     var editing by remember { mutableStateOf(false) }
+    var controlsVisible by remember { mutableStateOf(true) }
     var edit by remember { mutableStateOf(EditState()) }
 
     // Full-screen means full-screen: hide status/navigation bars while
@@ -498,6 +503,13 @@ private fun SortingPager(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .pointerInput(editing) {
+                        if (!editing) {
+                            detectTapGestures {
+                                controlsVisible = !controlsVisible
+                            }
+                        }
+                    }
                     .pointerInput(page, editing) {
                         if (editing) {
                             // Judgement gestures are off while editing.
@@ -563,11 +575,16 @@ private fun SortingPager(
             }
         }
 
-        // Top controls
+        // Top controls (tap the wallpaper to hide/show all controls)
+        AnimatedVisibility(
+            visible = controlsVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.TopStart),
+        ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
-                .align(Alignment.TopStart)
                 .fillMaxWidth()
                 .safeDrawingPadding()
                 .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -619,11 +636,18 @@ private fun SortingPager(
             }
         }
 
+        }
+
         // Bottom: position, current decision, decision bar
+        AnimatedVisibility(
+            visible = controlsVisible || editing,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
-                .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .safeDrawingPadding()
                 .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -691,6 +715,7 @@ private fun SortingPager(
                     }
                 }
             }
+        }
         }
     }
 }

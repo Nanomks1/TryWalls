@@ -3,6 +3,7 @@ package az.pdr.wallaudition.backup
 import android.content.Context
 import android.net.Uri
 import az.pdr.wallaudition.data.WallAuditionDatabase
+import az.pdr.wallaudition.settings.AppSettingsStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -14,7 +15,8 @@ object BackupManager {
     suspend fun exportToUri(context: Context, destUri: Uri): Result<BackupPayload> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val payload = WallAuditionDatabase.getInstance(context).exportBackupPayload()
+                val rotConfig = AppSettingsStore.getInstance(context).current.rotation
+                val payload = WallAuditionDatabase.getInstance(context).exportBackupPayload(rotConfig)
                 val json = BackupJsonCodec.encode(payload)
                 context.contentResolver.openOutputStream(destUri, "w")?.use { out ->
                     out.write(json.toByteArray(Charsets.UTF_8))
@@ -39,13 +41,21 @@ object BackupManager {
         payload: BackupPayload,
         replaceExisting: Boolean,
         uriByFingerprint: Map<String, String>,
+        subfolderByName: Map<String, Pair<String, String>> = emptyMap(),
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             WallAuditionDatabase.getInstance(context).importBackupPayload(
                 payload = payload,
                 replaceExisting = replaceExisting,
                 uriByFingerprint = uriByFingerprint,
+                subfolderByName = subfolderByName,
             )
+            payload.rotationConfig?.let { imported ->
+                AppSettingsStore.getInstance(context).update { current ->
+                    current.copy(rotation = imported.clamped())
+                }
+            }
+            Unit
         }
     }
 }

@@ -52,13 +52,23 @@ internal fun BackupRestoreCard(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = stringResource(
-                            R.string.backup_preview_summary,
-                            pendingPreview.decisions.size,
-                            pendingPreview.edits.size,
-                            pendingPreview.customTagCount,
-                            pendingPreview.dayNightPairs.size,
-                        ),
+                        text = if (pendingPreview.schemaVersion >= 2) {
+                            stringResource(
+                                R.string.backup_preview_summary_v2,
+                                pendingPreview.decisions.size,
+                                pendingPreview.edits.size,
+                                pendingPreview.customTagCount,
+                                pendingPreview.rotationSlotRules.size,
+                            )
+                        } else {
+                            stringResource(
+                                R.string.backup_preview_summary,
+                                pendingPreview.decisions.size,
+                                pendingPreview.edits.size,
+                                pendingPreview.customTagCount,
+                                pendingPreview.dayNightPairs.size,
+                            )
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Text(

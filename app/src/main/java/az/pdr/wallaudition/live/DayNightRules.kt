@@ -7,7 +7,10 @@ enum class EngineMode {
     /** Temporary auditioning session driven by the floating bar. */
     AUDITION,
 
-    /** Quiet permanent Day/Night wallpaper following the system dark/light theme. */
+    /** Quiet permanent Day/Night wallpaper following the system dark/light theme (no floating bar). */
+    LIVE_SHARED,
+
+    /** Legacy alias kept strictly for reading older SharedPreferences values (migrates to LIVE_SHARED). */
     DAY_NIGHT,
 }
 

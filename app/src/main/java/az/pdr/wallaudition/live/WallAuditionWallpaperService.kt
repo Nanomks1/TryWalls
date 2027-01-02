@@ -9,6 +9,7 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
 import android.text.Layout
@@ -170,9 +171,51 @@ class WallAuditionWallpaperService : WallpaperService() {
                 val bmp = cachedBitmap
                 if (bmp != null && !bmp.isRecycled) bmp else null
             } ?: return null
-            // Return Android's untouched color extraction so audition matches
-            // exactly what happens when a user applies the wallpaper manually.
-            return runCatching { WallpaperColors.fromBitmap(bitmapCopy) }.getOrNull()
+
+            val base = runCatching { WallpaperColors.fromBitmap(bitmapCopy) }.getOrNull() ?: return null
+            val isLiveShared = currentEngineMode == EngineMode.LIVE_SHARED || currentEngineMode == EngineMode.DAY_NIGHT
+            if (!isLiveShared || !currentPermanentTopContrast || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                // Keep AUDITION "Honest" mode completely untouched to match Android's static extraction.
+                return base
+            }
+            val renderedFrame = renderPreviewFrameForContrast(bitmapCopy) ?: return base
+            val stats = try {
+                TopStripBitmapHelper.computeStats(renderedFrame, TopStripContrastMath.DEFAULT_STRIP_FRACTION)
+            } finally {
+                renderedFrame.recycle()
+            }
+            val hints = if (stats.suggestsDarkStatusText) {
+                base.colorHints or WallpaperColors.HINT_SUPPORTS_DARK_TEXT
+            } else {
+                base.colorHints and WallpaperColors.HINT_SUPPORTS_DARK_TEXT.inv()
+            }
+            return runCatching {
+                WallpaperColors(base.primaryColor, base.secondaryColor, base.tertiaryColor, hints)
+            }.getOrDefault(base)
+        }
+
+        private fun renderPreviewFrameForContrast(source: Bitmap): Bitmap? {
+            val w = 108
+            val aspect = if (surfaceWidth > 0 && surfaceHeight > 0) {
+                surfaceHeight.toFloat() / surfaceWidth.toFloat()
+            } else {
+                2.0f
+            }
+            val h = (w * aspect).roundToInt().coerceIn(120, 260)
+            return runCatching {
+                val frame = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(frame)
+                WallpaperBitmapDecoder.drawBitmap(
+                    canvas = canvas,
+                    bitmap = source,
+                    surfaceWidth = w,
+                    surfaceHeight = h,
+                    scrollMode = currentScrollMode,
+                    xOffset = currentXOffset,
+                    edit = currentEdit,
+                )
+                frame
+            }.getOrNull()
         }
 
         override fun onDestroy() {
@@ -235,8 +278,11 @@ class WallAuditionWallpaperService : WallpaperService() {
                                 ensureBlurMatches()
                             }
                         }
-                        if (colorModeChanged && snapshot.colorMode == ColorUpdateMode.HONEST && cachedBitmap != null) {
-                            scheduleHonestColorUpdate()
+                        val liveSharedActive = snapshot.engineMode == EngineMode.LIVE_SHARED || snapshot.engineMode == EngineMode.DAY_NIGHT
+                        if ((colorModeChanged && snapshot.colorMode == ColorUpdateMode.HONEST && cachedBitmap != null) ||
+                            (contrastChanged && liveSharedActive && cachedBitmap != null)
+                        ) {
+                            scheduleHonestColorUpdate(forceForLiveShared = liveSharedActive)
                         }
                     }
             }
@@ -291,8 +337,9 @@ class WallAuditionWallpaperService : WallpaperService() {
                     if (prevBlur != null && prevBlur !== initialBlur) prevBlur.recycle()
                 }
                 drawCurrentFrame()
-                if (currentColorMode == ColorUpdateMode.HONEST && decoded != null) {
-                    scheduleHonestColorUpdate()
+                val liveSharedActive = currentEngineMode == EngineMode.LIVE_SHARED || currentEngineMode == EngineMode.DAY_NIGHT
+                if ((currentColorMode == ColorUpdateMode.HONEST || liveSharedActive) && decoded != null) {
+                    scheduleHonestColorUpdate(forceForLiveShared = liveSharedActive)
                 }
             }
         }
@@ -376,21 +423,13 @@ class WallAuditionWallpaperService : WallpaperService() {
                             getString(R.string.live_engine_empty_hint)
                         },
                     )
-                } else if (currentEngineMode == EngineMode.DAY_NIGHT && currentPermanentTopContrast) {
-                    // Opt-in subtle top scrim strictly in permanent Day/Night mode (OFF by default).
-                    val scrimHeight = canvas.height * 0.24f
-                    val gradientPaint = Paint().apply {
-                        shader = LinearGradient(
-                            0f,
-                            0f,
-                            0f,
-                            scrimHeight,
-                            Color.argb(135, 0, 0, 0),
-                            Color.TRANSPARENT,
-                            Shader.TileMode.CLAMP,
-                        )
-                    }
-                    canvas.drawRect(0f, 0f, canvas.width.toFloat(), scrimHeight, gradientPaint)
+                } else if ((currentEngineMode == EngineMode.LIVE_SHARED || currentEngineMode == EngineMode.DAY_NIGHT) &&
+                    currentPermanentTopContrast &&
+                    Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+                ) {
+                    // API 29-30 fallback: Android cannot receive WallpaperColors colorHints constructor,
+                    // so apply a subtle top scrim strictly when opted in.
+                    TopStripBitmapHelper.drawAdaptiveTopScrim(canvas)
                 }
             } catch (_: IllegalArgumentException) {
                 // Surface may tear down while rotating or exiting preview.
@@ -434,14 +473,14 @@ class WallAuditionWallpaperService : WallpaperService() {
             canvas.restore()
         }
 
-        private fun scheduleHonestColorUpdate() {
+        private fun scheduleHonestColorUpdate(forceForLiveShared: Boolean = false) {
             colorNotifyJob?.cancel()
             colorNotifyJob = engineScope.launch {
                 // Brief settle delay avoids flicker while tapping Next quickly.
                 delay(350L)
                 val waitMs = colorThrottle.delayUntilAllowedMs(SystemClock.elapsedRealtime())
                 if (waitMs > 0L) delay(waitMs)
-                if (currentColorMode == ColorUpdateMode.HONEST) {
+                if (currentColorMode == ColorUpdateMode.HONEST || forceForLiveShared) {
                     colorThrottle.markEmitted(SystemClock.elapsedRealtime())
                     runCatching { notifyColorsChanged() }
                 }

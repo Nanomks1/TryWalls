@@ -96,6 +96,7 @@ internal fun SettingsScreen(
     onPickBackupToImport: () -> Unit = {},
     onConfirmBackupImport: (Boolean) -> Unit = {},
     onDismissBackupPreview: () -> Unit = {},
+    showHeaderBack: Boolean = true,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -108,7 +109,7 @@ internal fun SettingsScreen(
         if (openAddTagImmediately) showCreateTag = true
     }
 
-    BackHandler(onBack = onClose)
+    BackHandler(enabled = showHeaderBack, onBack = onClose)
 
     val allNames = remember(tags) {
         tags.map { TagLabelHelper.tagLabel(context, it) } + tags.map { it.name }
@@ -182,7 +183,7 @@ internal fun SettingsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .safeDrawingPadding()
+            .then(if (showHeaderBack) Modifier.safeDrawingPadding() else Modifier)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -199,13 +200,15 @@ internal fun SettingsScreen(
                 color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(
-                onClick = onClose,
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("settings_back_button"),
-            ) {
-                Text(stringResource(R.string.library_back))
+            if (showHeaderBack) {
+                TextButton(
+                    onClick = onClose,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("settings_back_button"),
+                ) {
+                    Text(stringResource(R.string.library_back))
+                }
             }
         }
 
@@ -561,22 +564,7 @@ internal fun SettingsScreen(
             }
         }
 
-        // 5.5 Permanent Day/Night Live Wallpaper Mode
-        DayNightSettingsCard(
-            pair = dayNightPair,
-            engineMode = settings.engineMode,
-            permanentTopContrast = settings.permanentTopContrast,
-            availableUris = availableWallpaperUris,
-            onToggleTopContrast = { enabled ->
-                onUpdateSettings { it.copy(permanentTopContrast = enabled) }
-            },
-            onClearDay = onClearDaySlot,
-            onClearNight = onClearNightSlot,
-            onActivateDayNight = onActivateDayNight,
-            onReturnToAudition = onReturnToAudition,
-        )
-
-        // 5.8 Backup & Restore
+        // 5.5 Backup & Restore (Permanent Day/Night & Auto-Rotation now live in the Auto tab)
         BackupRestoreCard(
             pendingPreview = backupPendingPreview,
             statusMessage = backupStatusMessage,

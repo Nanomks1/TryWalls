@@ -270,6 +270,80 @@ class LibraryRepository(context: Context) {
         )
     }
 
+    /**
+     * Scans images inside a single SAF subfolder directly (works even when the
+     * subfolder is excluded from the main sorting library), skipping any nested
+     * _WallAudition_ archive folder.
+     */
+    suspend fun scanSubfolderImages(
+        rootUri: Uri,
+        subfolderId: String,
+    ): List<Wallpaper> = withContext(Dispatchers.IO) {
+        val cached = db.loadCachedFingerprints(rootUri)
+        val result = mutableListOf<Wallpaper>()
+        val stack = ArrayDeque<String>()
+        val visited = mutableSetOf<String>()
+        stack.add(subfolderId)
+
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+        )
+
+        runCatching {
+            while (stack.isNotEmpty()) {
+                val parentId = stack.removeLast()
+                if (!visited.add(parentId)) continue
+                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(rootUri, parentId)
+                appContext.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getString(0) ?: continue
+                        val name = cursor.getString(1) ?: id
+                        val mime = cursor.getString(2) ?: continue
+                        when {
+                            mime == DocumentsContract.Document.MIME_TYPE_DIR -> {
+                                if (!name.startsWith(ARCHIVE_PREFIX)) {
+                                    stack.add(id)
+                                }
+                            }
+                            mime.startsWith("image/") && mime != "image/svg+xml" -> {
+                                val sizeBytes = if (cursor.isNull(3)) 0L else cursor.getLong(3)
+                                val lastModified = if (cursor.isNull(4)) 0L else cursor.getLong(4)
+                                val uri = DocumentsContract.buildDocumentUriUsingTree(rootUri, id)
+                                val cachedMeta = cached[uri.toString()]
+                                val reusedFp = if (
+                                    cachedMeta != null &&
+                                    cachedMeta.fingerprint.isNotEmpty() &&
+                                    cachedMeta.sizeBytes == sizeBytes &&
+                                    cachedMeta.lastModified == lastModified &&
+                                    sizeBytes > 0L
+                                ) {
+                                    cachedMeta.fingerprint
+                                } else {
+                                    ""
+                                }
+                                result.add(
+                                    Wallpaper(
+                                        uri = uri,
+                                        name = name,
+                                        fingerprint = reusedFp,
+                                        mimeType = mime,
+                                        sizeBytes = sizeBytes,
+                                        lastModified = lastModified,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        result.sortedBy { it.name.lowercase() }
+    }
+
     suspend fun ensureFingerprint(wallpaper: Wallpaper): String = withContext(Dispatchers.IO) {
         if (wallpaper.hasFingerprint) return@withContext wallpaper.fingerprint
         val computed = computeHash(wallpaper)

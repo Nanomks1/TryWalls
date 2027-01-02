@@ -51,6 +51,10 @@ data class LiveSessionState(
     val resolvedFingerprints: Map<String, String> = emptyMap(),
     val settings: AppSettings = AppSettings(),
     val dayNightPair: DayNightPair = DayNightPair(),
+    val liveSharedDayUri: String = "",
+    val liveSharedDayFp: String = "",
+    val liveSharedNightUri: String = "",
+    val liveSharedNightFp: String = "",
     val isSystemDark: Boolean = false,
     val slideshowStatus: SlideshowStatus = SlideshowStatus.OFF,
     val canUndo: Boolean = false,
@@ -60,14 +64,23 @@ data class LiveSessionState(
     val scrollMode: ScrollMode get() = settings.scrollMode
     val barSettings: FloatingBarSettings get() = settings.bar
     val engineMode: EngineMode get() = settings.engineMode
-    val permanentTopContrast: Boolean get() = settings.permanentTopContrast
+    val permanentTopContrast: Boolean get() = settings.rotation.autoTopContrast
 
     val currentWallpaper: Wallpaper?
         get() = items.getOrNull(currentIndex)
 
     private val activeDayNightSlot: ResolvedDayNightSlot?
-        get() = if (settings.engineMode == EngineMode.DAY_NIGHT) {
-            DayNightRules.resolveSlot(pair = dayNightPair, isSystemDark = isSystemDark)
+        get() = if (settings.engineMode == EngineMode.LIVE_SHARED || settings.engineMode == EngineMode.DAY_NIGHT) {
+            val effectivePair = DayNightPair(
+                target = ScreenTarget.SHARED,
+                dayUri = liveSharedDayUri.ifEmpty { dayNightPair.dayUri },
+                dayFingerprint = liveSharedDayFp.ifEmpty { dayNightPair.dayFingerprint },
+                dayName = dayNightPair.dayName,
+                nightUri = liveSharedNightUri.ifEmpty { dayNightPair.nightUri },
+                nightFingerprint = liveSharedNightFp.ifEmpty { dayNightPair.nightFingerprint },
+                nightName = dayNightPair.nightName,
+            )
+            DayNightRules.resolveSlot(pair = effectivePair, isSystemDark = isSystemDark)
         } else {
             null
         }
@@ -241,7 +254,16 @@ class LiveSessionController private constructor(context: Context) {
         hasUndo: Boolean,
     ) {
         if (items.isEmpty()) return
-        settingsStore.update { it.copy(engineMode = EngineMode.AUDITION) }
+        val wasStaticScheduled = settingsStore.current.rotation.mode == RotationMode.STATIC_SCHEDULE
+        if (wasStaticScheduled) {
+            RotationScheduler.cancelAll(appContext)
+        }
+        settingsStore.update {
+            it.copy(
+                engineMode = EngineMode.AUDITION,
+                rotationPausedByAudition = wasStaticScheduled || it.rotationPausedByAudition,
+            )
+        }
         val safeIndex = LiveSessionLogic.wrapIndex(startIndex, items.size)
         val activeItem = items.getOrNull(safeIndex)
         stopSlideshowInternal(SlideshowStatus.OFF)
@@ -418,16 +440,104 @@ class LiveSessionController private constructor(context: Context) {
         }
     }
 
-    /** Switches live engine to quiet permanent Day/Night mode and stops the floating bar. */
+    /** Switches live engine to quiet permanent LIVE_SHARED mode and stops floating bar & static jobs. */
     fun activateDayNightMode(pair: DayNightPair) {
         saveDayNightPair(pair)
-        settingsStore.update { it.copy(engineMode = EngineMode.DAY_NIGHT) }
+        RotationScheduler.cancelAll(appContext)
+        settingsStore.update {
+            it.copy(
+                engineMode = EngineMode.LIVE_SHARED,
+                rotation = it.rotation.copy(mode = RotationMode.LIVE_SHARED),
+                rotationPausedByAudition = false,
+            )
+        }
         stopSession(showAndroid14Reminder = false)
         _state.update { it.copy(dayNightPair = pair, isSystemDark = readSystemDark()) }
+        refreshLiveSharedSlots()
+    }
+
+    fun setRotationMode(mode: RotationMode) {
+        when (mode) {
+            RotationMode.OFF -> {
+                RotationScheduler.cancelAll(appContext)
+                settingsStore.update {
+                    it.copy(
+                        engineMode = EngineMode.AUDITION,
+                        rotation = it.rotation.copy(mode = RotationMode.OFF),
+                        rotationPausedByAudition = false,
+                    )
+                }
+            }
+            RotationMode.STATIC_SCHEDULE -> {
+                stopSession(showAndroid14Reminder = false)
+                settingsStore.update {
+                    it.copy(
+                        engineMode = EngineMode.AUDITION,
+                        rotation = it.rotation.copy(mode = RotationMode.STATIC_SCHEDULE),
+                        rotationPausedByAudition = false,
+                    )
+                }
+                RotationScheduler.sync(appContext, settingsStore.current.rotation)
+            }
+            RotationMode.LIVE_SHARED -> {
+                RotationScheduler.cancelAll(appContext)
+                stopSession(showAndroid14Reminder = false)
+                settingsStore.update {
+                    it.copy(
+                        engineMode = EngineMode.LIVE_SHARED,
+                        rotation = it.rotation.copy(mode = RotationMode.LIVE_SHARED),
+                        rotationPausedByAudition = false,
+                    )
+                }
+                refreshLiveSharedSlots()
+            }
+        }
+    }
+
+    fun resumePausedRotation() {
+        settingsStore.update { it.copy(rotationPausedByAudition = false) }
+        val config = settingsStore.current.rotation
+        if (config.mode == RotationMode.STATIC_SCHEDULE) {
+            RotationScheduler.sync(appContext, config)
+        }
+    }
+
+    fun dismissPausedRotationNotice() {
+        settingsStore.update { it.copy(rotationPausedByAudition = false) }
+    }
+
+    fun refreshLiveSharedSlots() {
+        scope.launch {
+            val cfg = settingsStore.current.rotation
+            val day = withContext(Dispatchers.IO) {
+                RotationExecutor.resolveLiveSharedCandidate(appContext, RotationPeriod.DAY, cfg)
+            }
+            val night = withContext(Dispatchers.IO) {
+                RotationExecutor.resolveLiveSharedCandidate(appContext, RotationPeriod.NIGHT, cfg)
+            }
+            _state.update {
+                it.copy(
+                    liveSharedDayUri = day?.uriString.orEmpty(),
+                    liveSharedDayFp = day?.fingerprint.orEmpty(),
+                    liveSharedNightUri = night?.uriString.orEmpty(),
+                    liveSharedNightFp = night?.fingerprint.orEmpty(),
+                    isSystemDark = readSystemDark(),
+                )
+            }
+        }
     }
 
     fun returnToAuditionMode() {
-        settingsStore.update { it.copy(engineMode = EngineMode.AUDITION) }
+        settingsStore.update {
+            it.copy(
+                engineMode = EngineMode.AUDITION,
+                rotation = if (it.rotation.mode == RotationMode.LIVE_SHARED) {
+                    it.rotation.copy(mode = RotationMode.OFF)
+                } else {
+                    it.rotation
+                },
+            )
+        }
     }
 
     /**
@@ -435,8 +545,9 @@ class LiveSessionController private constructor(context: Context) {
      * WallAudition from the system picker and presses Home directly.
      */
     fun activateFromWallpaperServiceIfReady() {
-        if (settingsStore.current.engineMode == EngineMode.DAY_NIGHT) {
-            // Never launch the audition floating bar when running permanent Day/Night mode.
+        val eng = settingsStore.current.engineMode
+        if (eng == EngineMode.LIVE_SHARED || eng == EngineMode.DAY_NIGHT) {
+            refreshLiveSharedSlots()
             return
         }
         val awaiting = sessionPrefs.getBoolean(KEY_AWAITING_APPLY, false)

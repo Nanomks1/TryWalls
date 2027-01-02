@@ -32,6 +32,7 @@ data class DecisionPalette(
     val overlayScrim: Color,
     val overlayPanel: Color,
     val onOverlay: Color,
+    val accentOnOverlay: Color,
 )
 
 private val DarkDecisionPalette = DecisionPalette(
@@ -42,8 +43,9 @@ private val DarkDecisionPalette = DecisionPalette(
     reject = Color(0xFF944743),
     onReject = Color(0xFFFDF2F1),
     overlayScrim = Color(0xFF101210).copy(alpha = 0.62f),
-    overlayPanel = Color(0xFF171A16).copy(alpha = 0.84f),
+    overlayPanel = Color(0xFF171A16).copy(alpha = 0.88f),
     onOverlay = Color(0xFFF0F2EE),
+    accentOnOverlay = Color(0xFFBBD994),
 )
 
 private val LightDecisionPalette = DecisionPalette(
@@ -54,8 +56,9 @@ private val LightDecisionPalette = DecisionPalette(
     reject = Color(0xFF8A3834),
     onReject = Color(0xFFFFFFFF),
     overlayScrim = Color(0xFF101210).copy(alpha = 0.62f),
-    overlayPanel = Color(0xFF171A16).copy(alpha = 0.84f),
+    overlayPanel = Color(0xFF171A16).copy(alpha = 0.88f),
     onOverlay = Color(0xFFF0F2EE),
+    accentOnOverlay = Color(0xFFBBD994),
 )
 
 val LocalDecisionPalette = staticCompositionLocalOf { DarkDecisionPalette }
@@ -89,24 +92,24 @@ private val DarkColors = darkColorScheme(
 private val LightColors = lightColorScheme(
     primary = Color(0xFF4C6B34),
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFD6E8BE),
-    onPrimaryContainer = Color(0xFF24301A),
-    secondary = Color(0xFF5A6B4C),
+    primaryContainer = Color(0xFFDCEAC8),
+    onPrimaryContainer = Color(0xFF202B17),
+    secondary = Color(0xFF56654A),
     onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFDCE8CC),
-    onSecondaryContainer = Color(0xFF24301A),
+    secondaryContainer = Color(0xFFE3EAD9),
+    onSecondaryContainer = Color(0xFF222D18),
     tertiary = Color(0xFF6B6248),
     onTertiary = Color(0xFFFFFFFF),
-    tertiaryContainer = Color(0xFFEBE2CC),
-    onTertiaryContainer = Color(0xFF332E20),
-    background = Color(0xFFF4F5F2),
-    onBackground = Color(0xFF1A1C1A),
+    tertiaryContainer = Color(0xFFECE6D6),
+    onTertiaryContainer = Color(0xFF2F2A1D),
+    background = Color(0xFFF5F6F3),
+    onBackground = Color(0xFF181A17),
     surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF1A1C1A),
-    surfaceVariant = Color(0xFFE2E6DA),
-    onSurfaceVariant = Color(0xFF454A40),
-    outline = Color(0xFF767C6E),
-    outlineVariant = Color(0xFFC4C9BE),
+    onSurface = Color(0xFF181A17),
+    surfaceVariant = Color(0xFFE6E9E1),
+    onSurfaceVariant = Color(0xFF43483E),
+    outline = Color(0xFF747B6D),
+    outlineVariant = Color(0xFFC8CEC2),
 )
 
 private val PlexArabic = FontFamily(

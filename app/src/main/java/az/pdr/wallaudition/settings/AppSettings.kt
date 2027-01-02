@@ -7,6 +7,9 @@ import az.pdr.wallaudition.live.EngineMode
 import az.pdr.wallaudition.live.FloatingBarSettings
 import az.pdr.wallaudition.live.FloatingBarSize
 import az.pdr.wallaudition.live.LiveSessionLogic
+import az.pdr.wallaudition.live.RotationConfig
+import az.pdr.wallaudition.live.RotationMode
+import az.pdr.wallaudition.live.RotationOrder
 import az.pdr.wallaudition.live.ScrollMode
 import az.pdr.wallaudition.live.SlideshowConfig
 import az.pdr.wallaudition.sorting.OverlayMode
@@ -17,7 +20,8 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Single unified snapshot of all user-configurable preferences across the
- * library viewer, live wallpaper engine, slideshow, and floating bar.
+ * library viewer, live wallpaper engine, slideshow, floating bar, and
+ * permanent auto-rotation scheduler.
  */
 data class AppSettings(
     val defaultTarget: ScreenTarget = ScreenTarget.SHARED,
@@ -32,13 +36,15 @@ data class AppSettings(
     val engineMode: EngineMode = EngineMode.AUDITION,
     val permanentTopContrast: Boolean = false,
     val favoritesFolderUri: String = "",
+    val rotation: RotationConfig = RotationConfig(),
+    val rotationPausedByAudition: Boolean = false,
 )
 
 /**
  * Unified SharedPreferences-backed settings store broadcasting changes live
  * to Compose screens, FloatingSessionService, and WallAuditionWallpaperService.
- * Seamlessly migrates existing preferences from legacy "live_session" and
- * "sorting" stores on first read so zero user choices are lost.
+ * Seamlessly migrates existing preferences from legacy "live_session",
+ * "sorting", and Phase 5 DAY_NIGHT mode values so zero user choices are lost.
  */
 class AppSettingsStore private constructor(context: Context) {
     private val appContext = context.applicationContext
@@ -53,10 +59,18 @@ class AppSettingsStore private constructor(context: Context) {
 
     fun update(transform: (AppSettings) -> AppSettings) {
         val raw = transform(_settings.value)
+        val normalizedEngine = if (raw.engineMode == EngineMode.DAY_NIGHT) {
+            EngineMode.LIVE_SHARED
+        } else {
+            raw.engineMode
+        }
         val clamped = raw.copy(
             slideshow = raw.slideshow.clamped(),
             bar = raw.bar.clamped(),
             defaultGridColumns = if (raw.defaultGridColumns == 5) 5 else 4,
+            engineMode = normalizedEngine,
+            rotation = raw.rotation.clamped(),
+            permanentTopContrast = raw.rotation.autoTopContrast,
         )
         persist(clamped)
         _settings.value = clamped
@@ -98,11 +112,34 @@ class AppSettingsStore private constructor(context: Context) {
             SimilaritySensitivity.valueOf(prefs.getString(KEY_SIMILARITY_SENSITIVITY, null) ?: "")
         }.getOrDefault(SimilaritySensitivity.BALANCED)
 
-        val engineMode = runCatching {
+        val rawEngineMode = runCatching {
             EngineMode.valueOf(prefs.getString(KEY_ENGINE_MODE, null) ?: "")
         }.getOrDefault(EngineMode.AUDITION)
+        val engineMode = if (rawEngineMode == EngineMode.DAY_NIGHT) EngineMode.LIVE_SHARED else rawEngineMode
 
-        return AppSettings(
+        val legacyContrast = prefs.getBoolean(KEY_PERMANENT_TOP_CONTRAST, false)
+        val defaultRotMode = if (engineMode == EngineMode.LIVE_SHARED) RotationMode.LIVE_SHARED else RotationMode.OFF
+        val rotMode = runCatching {
+            RotationMode.valueOf(prefs.getString(KEY_ROTATION_MODE, null) ?: "")
+        }.getOrDefault(defaultRotMode)
+        val rotOrder = runCatching {
+            RotationOrder.valueOf(prefs.getString(KEY_ROTATION_ORDER, null) ?: "")
+        }.getOrDefault(RotationOrder.SHUFFLE_NO_REPEAT)
+
+        val rotation = RotationConfig(
+            mode = rotMode,
+            intervalMinutes = prefs.getInt(KEY_ROTATION_INTERVAL_MIN, RotationConfig.DEFAULT_INTERVAL_MINUTES),
+            order = rotOrder,
+            dayStartMinuteOfDay = prefs.getInt(KEY_ROTATION_DAY_START_MIN, RotationConfig.DEFAULT_DAY_START_MINUTES),
+            nightStartMinuteOfDay = prefs.getInt(KEY_ROTATION_NIGHT_START_MIN, RotationConfig.DEFAULT_NIGHT_START_MINUTES),
+            excludeRejected = prefs.getBoolean(KEY_ROTATION_EXCLUDE_REJECTED, true),
+            keepOnly = prefs.getBoolean(KEY_ROTATION_KEEP_ONLY, false),
+            applySavedEdits = prefs.getBoolean(KEY_ROTATION_APPLY_EDITS, true),
+            mergeHomeAndLock = prefs.getBoolean(KEY_ROTATION_MERGE_HOME_LOCK, false),
+            autoTopContrast = prefs.getBoolean(KEY_ROTATION_AUTO_TOP_CONTRAST, legacyContrast),
+        ).clamped()
+
+        val loaded = AppSettings(
             defaultTarget = defaultTarget,
             colorMode = colorMode,
             scrollMode = scrollMode,
@@ -126,9 +163,15 @@ class AppSettingsStore private constructor(context: Context) {
             similaritySensitivity = sensitivity,
             autoAnalyzeInBackground = prefs.getBoolean(KEY_AUTO_ANALYZE, true),
             engineMode = engineMode,
-            permanentTopContrast = prefs.getBoolean(KEY_PERMANENT_TOP_CONTRAST, false),
+            permanentTopContrast = rotation.autoTopContrast,
             favoritesFolderUri = prefs.getString(KEY_FAVORITES_FOLDER_URI, null).orEmpty(),
+            rotation = rotation,
+            rotationPausedByAudition = prefs.getBoolean(KEY_ROTATION_PAUSED_BY_AUDITION, false),
         )
+        if (rawEngineMode == EngineMode.DAY_NIGHT || !prefs.contains(KEY_ROTATION_MODE)) {
+            persist(loaded)
+        }
+        return loaded
     }
 
     private fun readLegacy(): AppSettings {
@@ -186,8 +229,19 @@ class AppSettingsStore private constructor(context: Context) {
             .putString(KEY_SIMILARITY_SENSITIVITY, s.similaritySensitivity.name)
             .putBoolean(KEY_AUTO_ANALYZE, s.autoAnalyzeInBackground)
             .putString(KEY_ENGINE_MODE, s.engineMode.name)
-            .putBoolean(KEY_PERMANENT_TOP_CONTRAST, s.permanentTopContrast)
+            .putBoolean(KEY_PERMANENT_TOP_CONTRAST, s.rotation.autoTopContrast)
             .putString(KEY_FAVORITES_FOLDER_URI, s.favoritesFolderUri)
+            .putString(KEY_ROTATION_MODE, s.rotation.mode.name)
+            .putInt(KEY_ROTATION_INTERVAL_MIN, s.rotation.intervalMinutes)
+            .putString(KEY_ROTATION_ORDER, s.rotation.order.name)
+            .putInt(KEY_ROTATION_DAY_START_MIN, s.rotation.dayStartMinuteOfDay)
+            .putInt(KEY_ROTATION_NIGHT_START_MIN, s.rotation.nightStartMinuteOfDay)
+            .putBoolean(KEY_ROTATION_EXCLUDE_REJECTED, s.rotation.excludeRejected)
+            .putBoolean(KEY_ROTATION_KEEP_ONLY, s.rotation.keepOnly)
+            .putBoolean(KEY_ROTATION_APPLY_EDITS, s.rotation.applySavedEdits)
+            .putBoolean(KEY_ROTATION_MERGE_HOME_LOCK, s.rotation.mergeHomeAndLock)
+            .putBoolean(KEY_ROTATION_AUTO_TOP_CONTRAST, s.rotation.autoTopContrast)
+            .putBoolean(KEY_ROTATION_PAUSED_BY_AUDITION, s.rotationPausedByAudition)
             .apply()
     }
 
@@ -215,6 +269,17 @@ class AppSettingsStore private constructor(context: Context) {
         private const val KEY_ENGINE_MODE = "engine_mode"
         private const val KEY_PERMANENT_TOP_CONTRAST = "permanent_top_contrast"
         private const val KEY_FAVORITES_FOLDER_URI = "favorites_folder_uri"
+        private const val KEY_ROTATION_MODE = "rotation_mode"
+        private const val KEY_ROTATION_INTERVAL_MIN = "rotation_interval_min"
+        private const val KEY_ROTATION_ORDER = "rotation_order"
+        private const val KEY_ROTATION_DAY_START_MIN = "rotation_day_start_min"
+        private const val KEY_ROTATION_NIGHT_START_MIN = "rotation_night_start_min"
+        private const val KEY_ROTATION_EXCLUDE_REJECTED = "rotation_exclude_rejected"
+        private const val KEY_ROTATION_KEEP_ONLY = "rotation_keep_only"
+        private const val KEY_ROTATION_APPLY_EDITS = "rotation_apply_edits"
+        private const val KEY_ROTATION_MERGE_HOME_LOCK = "rotation_merge_home_lock"
+        private const val KEY_ROTATION_AUTO_TOP_CONTRAST = "rotation_auto_top_contrast"
+        private const val KEY_ROTATION_PAUSED_BY_AUDITION = "rotation_paused_by_audition"
 
         @Volatile
         private var instance: AppSettingsStore? = null

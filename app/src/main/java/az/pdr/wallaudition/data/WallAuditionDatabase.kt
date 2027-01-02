@@ -17,6 +17,12 @@ import az.pdr.wallaudition.editor.EditState
 import az.pdr.wallaudition.library.Wallpaper
 import az.pdr.wallaudition.live.DayNightPair
 import az.pdr.wallaudition.live.DayNightRules
+import az.pdr.wallaudition.live.RotationConfig
+import az.pdr.wallaudition.live.RotationPeriod
+import az.pdr.wallaudition.live.RotationPicker
+import az.pdr.wallaudition.live.RotationSlotRule
+import az.pdr.wallaudition.live.RotationSourceType
+import az.pdr.wallaudition.live.TagMatchMode
 import az.pdr.wallaudition.sorting.Decision
 import az.pdr.wallaudition.sorting.ScreenTarget
 import az.pdr.wallaudition.sorting.SortingLogic
@@ -109,6 +115,7 @@ class WallAuditionDatabase private constructor(
         createTagTables(db)
         createAnalysisAndExclusionTables(db)
         createDayNightTable(db)
+        createRotationSlotsTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -120,6 +127,10 @@ class WallAuditionDatabase private constructor(
         }
         if (oldVersion < 4) {
             createDayNightTable(db)
+        }
+        if (oldVersion < 5) {
+            createRotationSlotsTable(db)
+            migrateLegacyDayNightToRotationSlots(db)
         }
     }
 
@@ -209,6 +220,75 @@ class WallAuditionDatabase private constructor(
             )
             """.trimIndent(),
         )
+    }
+
+    private fun createRotationSlotsTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS rotation_slots (
+                slot_key TEXT PRIMARY KEY,
+                target TEXT NOT NULL,
+                period TEXT NOT NULL,
+                source_type TEXT NOT NULL,
+                single_uri TEXT NOT NULL DEFAULT '',
+                single_fingerprint TEXT NOT NULL DEFAULT '',
+                single_name TEXT NOT NULL DEFAULT '',
+                tag_ids_csv TEXT NOT NULL DEFAULT '',
+                tag_match_mode TEXT NOT NULL DEFAULT 'ANY',
+                subfolder_root_uri TEXT NOT NULL DEFAULT '',
+                subfolder_id TEXT NOT NULL DEFAULT '',
+                subfolder_name TEXT NOT NULL DEFAULT '',
+                last_applied_uri TEXT NOT NULL DEFAULT '',
+                last_applied_signature TEXT NOT NULL DEFAULT '',
+                recent_history_csv TEXT NOT NULL DEFAULT '',
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+    }
+
+    private fun migrateLegacyDayNightToRotationSlots(db: SQLiteDatabase) {
+        runCatching {
+            db.rawQuery(
+                "SELECT day_uri, day_fingerprint, day_name, night_uri, night_fingerprint, night_name FROM day_night_pairs WHERE target = 'SHARED' LIMIT 1",
+                null,
+            ).use { cursor ->
+                if (!cursor.moveToFirst()) return@use
+                val now = System.currentTimeMillis()
+                val dayUri = cursor.getString(0).orEmpty()
+                val dayFp = cursor.getString(1).orEmpty()
+                val dayName = cursor.getString(2).orEmpty()
+                val nightUri = cursor.getString(3).orEmpty()
+                val nightFp = cursor.getString(4).orEmpty()
+                val nightName = cursor.getString(5).orEmpty()
+                if (dayUri.isNotEmpty()) {
+                    val vals = ContentValues().apply {
+                        put("slot_key", RotationPicker.slotKey(ScreenTarget.HOME, RotationPeriod.DAY))
+                        put("target", ScreenTarget.HOME.name)
+                        put("period", RotationPeriod.DAY.name)
+                        put("source_type", RotationSourceType.SINGLE_IMAGE.name)
+                        put("single_uri", dayUri)
+                        put("single_fingerprint", dayFp)
+                        put("single_name", dayName)
+                        put("updated_at", now)
+                    }
+                    db.insertWithOnConflict("rotation_slots", null, vals, SQLiteDatabase.CONFLICT_IGNORE)
+                }
+                if (nightUri.isNotEmpty()) {
+                    val vals = ContentValues().apply {
+                        put("slot_key", RotationPicker.slotKey(ScreenTarget.HOME, RotationPeriod.NIGHT))
+                        put("target", ScreenTarget.HOME.name)
+                        put("period", RotationPeriod.NIGHT.name)
+                        put("source_type", RotationSourceType.SINGLE_IMAGE.name)
+                        put("single_uri", nightUri)
+                        put("single_fingerprint", nightFp)
+                        put("single_name", nightName)
+                        put("updated_at", now)
+                    }
+                    db.insertWithOnConflict("rotation_slots", null, vals, SQLiteDatabase.CONFLICT_IGNORE)
+                }
+            }
+        }
     }
 
     fun upsertFolder(uri: Uri, displayName: String? = null) {
@@ -820,7 +900,116 @@ class WallAuditionDatabase private constructor(
         db.insertWithOnConflict("day_night_pairs", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    fun exportBackupPayload(): BackupPayload {
+    fun loadAllRotationSlots(): Map<String, RotationSlotRule> {
+        val result = RotationPicker.defaultRules().toMutableMap()
+        readableDatabase.rawQuery(
+            """
+            SELECT slot_key, target, period, source_type, single_uri, single_fingerprint, single_name,
+                   tag_ids_csv, tag_match_mode, subfolder_root_uri, subfolder_id, subfolder_name,
+                   last_applied_uri, last_applied_signature, recent_history_csv, updated_at
+            FROM rotation_slots
+            """.trimIndent(),
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val target = runCatching { ScreenTarget.valueOf(cursor.getString(1)) }.getOrNull() ?: continue
+                val period = runCatching { RotationPeriod.valueOf(cursor.getString(2)) }.getOrNull() ?: continue
+                val sourceType = runCatching { RotationSourceType.valueOf(cursor.getString(3)) }
+                    .getOrDefault(
+                        if (target == ScreenTarget.LOCK) RotationSourceType.FOLLOW_HOME
+                        else RotationSourceType.SINGLE_IMAGE,
+                    )
+                val tagIds = cursor.getString(7).orEmpty()
+                    .split('\n')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .toSet()
+                val matchMode = runCatching { TagMatchMode.valueOf(cursor.getString(8)) }
+                    .getOrDefault(TagMatchMode.ANY)
+                val history = cursor.getString(14).orEmpty()
+                    .split('\n')
+                    .filter { it.isNotEmpty() }
+                val rule = RotationSlotRule(
+                    target = target,
+                    period = period,
+                    sourceType = sourceType,
+                    singleUri = cursor.getString(4).orEmpty(),
+                    singleFingerprint = cursor.getString(5).orEmpty(),
+                    singleName = cursor.getString(6).orEmpty(),
+                    tagIds = tagIds,
+                    tagMatchMode = matchMode,
+                    subfolderRootUri = cursor.getString(9).orEmpty(),
+                    subfolderId = cursor.getString(10).orEmpty(),
+                    subfolderName = cursor.getString(11).orEmpty(),
+                    lastAppliedUri = cursor.getString(12).orEmpty(),
+                    lastAppliedSignature = cursor.getString(13).orEmpty(),
+                    recentHistory = history,
+                    updatedAt = cursor.getLong(15),
+                )
+                result[rule.slotKey] = rule
+            }
+        }
+        return result
+    }
+
+    fun saveRotationSlot(rule: RotationSlotRule) {
+        val values = ContentValues().apply {
+            put("slot_key", rule.slotKey)
+            put("target", rule.target.name)
+            put("period", rule.period.name)
+            put("source_type", rule.sourceType.name)
+            put("single_uri", rule.singleUri)
+            put("single_fingerprint", rule.singleFingerprint)
+            put("single_name", rule.singleName)
+            put("tag_ids_csv", rule.tagIds.joinToString("\n"))
+            put("tag_match_mode", rule.tagMatchMode.name)
+            put("subfolder_root_uri", rule.subfolderRootUri)
+            put("subfolder_id", rule.subfolderId)
+            put("subfolder_name", rule.subfolderName)
+            put("last_applied_uri", rule.lastAppliedUri)
+            put("last_applied_signature", rule.lastAppliedSignature)
+            put("recent_history_csv", rule.recentHistory.joinToString("\n"))
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict("rotation_slots", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun updateRotationSlotProgress(
+        slotKey: String,
+        lastAppliedUri: String,
+        lastAppliedSignature: String,
+        recentHistory: List<String>,
+    ) {
+        val values = ContentValues().apply {
+            put("last_applied_uri", lastAppliedUri)
+            put("last_applied_signature", lastAppliedSignature)
+            put("recent_history_csv", recentHistory.joinToString("\n"))
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.update("rotation_slots", values, "slot_key = ?", arrayOf(slotKey))
+    }
+
+    fun loadAllExcludedSubfolderRecords(): List<SubfolderRecord> {
+        val list = mutableListOf<SubfolderRecord>()
+        readableDatabase.rawQuery(
+            "SELECT root_uri, subfolder_id, display_name, excluded FROM excluded_subfolders ORDER BY LOWER(display_name) ASC",
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                list.add(
+                    SubfolderRecord(
+                        rootUri = cursor.getString(0),
+                        subfolderId = cursor.getString(1),
+                        displayName = cursor.getString(2),
+                        excluded = cursor.getInt(3) != 0,
+                    ),
+                )
+            }
+        }
+        return list
+    }
+
+    fun exportBackupPayload(rotationConfig: RotationConfig? = null): BackupPayload {
         val decisions = mutableListOf<BackupDecisionEntry>()
         readableDatabase.rawQuery(
             "SELECT fingerprint, target, decision FROM decisions WHERE fingerprint != ''",
@@ -872,18 +1061,21 @@ class WallAuditionDatabase private constructor(
             tags = tags,
             wallpaperTags = tagLinks,
             dayNightPairs = loadAllDayNightPairs(),
+            rotationConfig = rotationConfig,
+            rotationSlotRules = loadAllRotationSlots().values.toList(),
         )
     }
 
     /**
      * Imports a validated backup atomically in ONE SQLite transaction.
      * - On Replace, preserves the 6 built-in preset tags (`is_preset = 1`).
-     * - Re-links Day/Night pairs to local URIs by matching file fingerprint.
+     * - Re-links Day/Night pairs and v2 rotation slot rules by fingerprint/subfolder name.
      */
     fun importBackupPayload(
         payload: BackupPayload,
         replaceExisting: Boolean,
         uriByFingerprint: Map<String, String>,
+        subfolderByName: Map<String, Pair<String, String>> = emptyMap(),
     ) {
         val now = System.currentTimeMillis()
         val conflictMode = if (replaceExisting) {
@@ -901,6 +1093,7 @@ class WallAuditionDatabase private constructor(
                 db.delete("wallpaper_tags", null, null)
                 db.delete("tags", "is_preset = 0", null)
                 db.delete("day_night_pairs", null, null)
+                db.delete("rotation_slots", null, null)
             }
             for (tag in payload.tags) {
                 if (tag.isPreset) continue
@@ -958,6 +1151,28 @@ class WallAuditionDatabase private constructor(
                 }
                 db.insertWithOnConflict("day_night_pairs", null, values, conflictMode)
             }
+            for (rule in payload.rotationSlotRules) {
+                val relinked = RotationPicker.relinkRule(rule, uriByFingerprint, subfolderByName)
+                val values = ContentValues().apply {
+                    put("slot_key", relinked.slotKey)
+                    put("target", relinked.target.name)
+                    put("period", relinked.period.name)
+                    put("source_type", relinked.sourceType.name)
+                    put("single_uri", relinked.singleUri)
+                    put("single_fingerprint", relinked.singleFingerprint)
+                    put("single_name", relinked.singleName)
+                    put("tag_ids_csv", relinked.tagIds.joinToString("\n"))
+                    put("tag_match_mode", relinked.tagMatchMode.name)
+                    put("subfolder_root_uri", relinked.subfolderRootUri)
+                    put("subfolder_id", relinked.subfolderId)
+                    put("subfolder_name", relinked.subfolderName)
+                    put("last_applied_uri", "")
+                    put("last_applied_signature", "")
+                    put("recent_history_csv", "")
+                    put("updated_at", now)
+                }
+                db.insertWithOnConflict("rotation_slots", null, values, conflictMode)
+            }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -982,9 +1197,16 @@ class WallAuditionDatabase private constructor(
         val analysis: WallpaperAnalysis,
     )
 
+    data class SubfolderRecord(
+        val rootUri: String,
+        val subfolderId: String,
+        val displayName: String,
+        val excluded: Boolean,
+    )
+
     companion object {
         private const val DATABASE_NAME = "wallaudition.db"
-        private const val DATABASE_VERSION = 4
+        private const val DATABASE_VERSION = 5
 
         @Volatile
         private var instance: WallAuditionDatabase? = null

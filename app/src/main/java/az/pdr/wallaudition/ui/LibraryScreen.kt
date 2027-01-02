@@ -11,21 +11,26 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -34,8 +39,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -56,6 +64,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import az.pdr.wallaudition.R
 import az.pdr.wallaudition.analysis.DuplicateReport
@@ -77,6 +86,13 @@ import az.pdr.wallaudition.library.Wallpaper
 import az.pdr.wallaudition.live.DayNightPair
 import az.pdr.wallaudition.live.LivePermissions
 import az.pdr.wallaudition.live.LiveSessionController
+import az.pdr.wallaudition.live.RotationExecutor
+import az.pdr.wallaudition.live.RotationMode
+import az.pdr.wallaudition.live.RotationPeriod
+import az.pdr.wallaudition.live.RotationPicker
+import az.pdr.wallaudition.live.RotationScheduler
+import az.pdr.wallaudition.live.RotationSlotRule
+import az.pdr.wallaudition.live.RotationSourceType
 import az.pdr.wallaudition.settings.AppSettingsStore
 import az.pdr.wallaudition.sorting.Decision
 import az.pdr.wallaudition.sorting.DecisionStore
@@ -94,6 +110,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private enum class MainTab {
+    LIBRARY,
+    CURATE,
+    AUTO,
+    SETTINGS,
+}
 
 private sealed interface LibraryState {
     data object NoFolder : LibraryState
@@ -113,6 +136,18 @@ private data class ViewerSession(
 private data class IndexingProgress(
     val done: Int,
     val total: Int,
+)
+
+private data class HydratedStores(
+    val sharedDec: Map<String, Decision>,
+    val tgtDec: Map<String, Decision>,
+    val sharedEd: Map<String, EditState>,
+    val tgtEd: Map<String, EditState>,
+    val allTags: List<WallpaperTag>,
+    val allTagLinks: Map<String, Set<String>>,
+    val dayNightPair: DayNightPair,
+    val slotRules: Map<String, RotationSlotRule>,
+    val canUndo: Boolean,
 )
 
 /**
@@ -140,9 +175,9 @@ fun LibraryScreen(
     val scope = rememberCoroutineScope()
 
     var state by remember { mutableStateOf<LibraryState>(LibraryState.Scanning(0)) }
+    var activeTab by remember { mutableStateOf(MainTab.LIBRARY) }
     var session by remember { mutableStateOf<ViewerSession?>(null) }
     var liveSetupSession by remember { mutableStateOf<ViewerSession?>(null) }
-    var showSettings by remember { mutableStateOf(false) }
     var showSummary by remember { mutableStateOf(false) }
     var showCleanup by remember { mutableStateOf(false) }
     var cleanupDuplicateReport by remember { mutableStateOf(DuplicateReport(emptyList(), emptyList())) }
@@ -155,6 +190,7 @@ fun LibraryScreen(
     var openAddTagInSettings by remember { mutableStateOf(false) }
 
     var dayNightPair by remember { mutableStateOf(DayNightPair()) }
+    var autoStatusMessage by remember { mutableStateOf<String?>(null) }
     var pendingBackupPreview by remember { mutableStateOf<BackupPayload?>(null) }
     var backupStatusMessage by remember { mutableStateOf<String?>(null) }
     var backupStatusIsError by remember { mutableStateOf(false) }
@@ -172,6 +208,7 @@ fun LibraryScreen(
     var analysisProgress by remember { mutableStateOf<IndexingProgress?>(null) }
     var scanJob by remember { mutableStateOf<Job?>(null) }
     var nestedFolderWarning by remember { mutableStateOf(false) }
+    val libraryGridState = rememberLazyGridState()
 
     val folders = remember { mutableStateListOf<WallAuditionDatabase.FolderRecord>() }
     val subfolders = remember { mutableStateListOf<SubfolderInfo>() }
@@ -184,45 +221,46 @@ fun LibraryScreen(
     val targetEdits = remember { mutableStateMapOf<String, EditState>() }
     val tags = remember { mutableStateListOf<WallpaperTag>() }
     val wallpaperTags = remember { mutableStateMapOf<String, Set<String>>() }
+    val rotationSlotRules = remember {
+        mutableStateMapOf<String, RotationSlotRule>().apply {
+            putAll(RotationPicker.defaultRules())
+        }
+    }
 
     fun keyOf(wallpaper: Wallpaper): String =
         resolvedFingerprints[wallpaper.uri.toString()] ?: wallpaper.fingerprint
 
     suspend fun hydrateStores(target: ScreenTarget) {
         val loaded = withContext(Dispatchers.IO) {
+            val db = WallAuditionDatabase.getInstance(context)
             val sharedDec = store.loadDecisions(ScreenTarget.SHARED)
             val tgtDec = if (target == ScreenTarget.SHARED) sharedDec else store.loadDecisions(target)
             val sharedEd = editStore.loadAll(ScreenTarget.SHARED)
             val tgtEd = if (target == ScreenTarget.SHARED) sharedEd else editStore.loadAll(target)
-            val allTags = tagStore.loadTags()
-            val allTagLinks = tagStore.loadAllAssignments()
-            val pair = WallAuditionDatabase.getInstance(context).loadDayNightPair(ScreenTarget.SHARED)
-            val undo = store.hasUndo(target)
-            listOf(sharedDec, tgtDec, sharedEd, tgtEd, allTags, allTagLinks, pair, undo)
+            HydratedStores(
+                sharedDec = sharedDec,
+                tgtDec = tgtDec,
+                sharedEd = sharedEd,
+                tgtEd = tgtEd,
+                allTags = tagStore.loadTags(),
+                allTagLinks = tagStore.loadAllAssignments(),
+                dayNightPair = db.loadDayNightPair(ScreenTarget.SHARED),
+                slotRules = db.loadAllRotationSlots(),
+                canUndo = store.hasUndo(target),
+            )
         }
-        @Suppress("UNCHECKED_CAST")
-        val sharedDec = loaded[0] as Map<String, Decision>
-        @Suppress("UNCHECKED_CAST")
-        val tgtDec = loaded[1] as Map<String, Decision>
-        @Suppress("UNCHECKED_CAST")
-        val sharedEd = loaded[2] as Map<String, EditState>
-        @Suppress("UNCHECKED_CAST")
-        val tgtEd = loaded[3] as Map<String, EditState>
-        @Suppress("UNCHECKED_CAST")
-        val allTags = loaded[4] as List<WallpaperTag>
-        @Suppress("UNCHECKED_CAST")
-        val allTagLinks = loaded[5] as Map<String, Set<String>>
-        val loadedPair = loaded[6] as DayNightPair
-        val undo = loaded[7] as Boolean
 
-        sharedDecisions.clear(); sharedDecisions.putAll(sharedDec)
-        targetDecisions.clear(); targetDecisions.putAll(tgtDec)
-        sharedEdits.clear(); sharedEdits.putAll(sharedEd)
-        targetEdits.clear(); targetEdits.putAll(tgtEd)
-        tags.clear(); tags.addAll(allTags)
-        wallpaperTags.clear(); wallpaperTags.putAll(allTagLinks)
-        dayNightPair = loadedPair
-        canUndo = undo
+        sharedDecisions.clear(); sharedDecisions.putAll(loaded.sharedDec)
+        targetDecisions.clear(); targetDecisions.putAll(loaded.tgtDec)
+        sharedEdits.clear(); sharedEdits.putAll(loaded.sharedEd)
+        targetEdits.clear(); targetEdits.putAll(loaded.tgtEd)
+        tags.clear(); tags.addAll(loaded.allTags)
+        wallpaperTags.clear(); wallpaperTags.putAll(loaded.allTagLinks)
+        dayNightPair = loaded.dayNightPair
+        rotationSlotRules.clear()
+        rotationSlotRules.putAll(RotationPicker.defaultRules())
+        rotationSlotRules.putAll(loaded.slotRules)
+        canUndo = loaded.canUndo
     }
 
     suspend fun ensureKey(wallpaper: Wallpaper): String {
@@ -349,8 +387,10 @@ fun LibraryScreen(
             session = null
             liveSetupSession = null
             showSummary = false
+            showCleanup = false
+            showTournament = false
             openAddTagInSettings = openTagsRequest
-            showSettings = true
+            activeTab = MainTab.SETTINGS
             onDeepLinkConsumed()
         }
     }
@@ -383,10 +423,11 @@ fun LibraryScreen(
         }
     }
 
-    // Background fingerprinting pauses while viewer, settings, summary, or live session is active.
+    // Background fingerprinting pauses while viewer, settings, summary, cleanup, tournament, or live session is active.
     val readyState = state as? LibraryState.Ready
-    LaunchedEffect(readyState?.wallpapers, session == null, !showSettings, !showSummary, liveState.isActive) {
-        if (session != null || showSettings || showSummary || liveState.isActive || readyState == null) {
+    val inSettingsTab = activeTab == MainTab.SETTINGS
+    LaunchedEffect(readyState?.wallpapers, session == null, !inSettingsTab, !showSummary, !showCleanup, !showTournament, liveState.isActive) {
+        if (session != null || inSettingsTab || showSummary || showCleanup || showTournament || liveState.isActive || readyState == null) {
             return@LaunchedEffect
         }
         val pending = readyState.wallpapers.filter { keyOf(it).isEmpty() }
@@ -409,16 +450,20 @@ fun LibraryScreen(
         readyState?.wallpapers,
         appSettings.autoAnalyzeInBackground,
         session == null,
-        !showSettings,
+        !inSettingsTab,
         !showSummary,
+        !showCleanup,
+        !showTournament,
         liveState.isActive,
         indexingProgress == null,
     ) {
         if (
             !appSettings.autoAnalyzeInBackground ||
             session != null ||
-            showSettings ||
+            inSettingsTab ||
             showSummary ||
+            showCleanup ||
+            showTournament ||
             liveState.isActive ||
             indexingProgress != null ||
             readyState == null
@@ -536,6 +581,25 @@ fun LibraryScreen(
             }
             dayNightPair = updated
             liveController.saveDayNightPair(updated)
+
+            val period = if (isNight) RotationPeriod.NIGHT else RotationPeriod.DAY
+            val slotRule = RotationSlotRule(
+                target = ScreenTarget.HOME,
+                period = period,
+                sourceType = RotationSourceType.SINGLE_IMAGE,
+                singleUri = item.uri.toString(),
+                singleFingerprint = fp,
+                singleName = item.name,
+                updatedAt = System.currentTimeMillis(),
+            )
+            rotationSlotRules[slotRule.slotKey] = slotRule
+            withContext(Dispatchers.IO) {
+                WallAuditionDatabase.getInstance(context).saveRotationSlot(slotRule)
+            }
+            if (appSettings.rotation.mode == RotationMode.LIVE_SHARED) {
+                liveController.refreshLiveSharedSlots()
+            }
+
             statusBannerMessage = context.getString(
                 if (isNight) R.string.day_night_assigned_night else R.string.day_night_assigned_day,
                 item.name,
@@ -646,9 +710,16 @@ fun LibraryScreen(
     BackHandler(enabled = showCleanup) { showCleanup = false }
     BackHandler(enabled = showTournament && session == null) { showTournament = false }
     BackHandler(enabled = showSummary && !showCleanup && session == null) { showSummary = false }
-    BackHandler(enabled = showSettings) { showSettings = false; openAddTagInSettings = false }
-    BackHandler(enabled = showSearch && !showSettings && !showSummary && !showCleanup && !showTournament && session == null) {
+    BackHandler(
+        enabled = showSearch && activeTab == MainTab.LIBRARY && !showSummary && !showCleanup && !showTournament && session == null,
+    ) {
         showSearch = false
+    }
+    BackHandler(
+        enabled = activeTab != MainTab.LIBRARY && !showSummary && !showCleanup && !showTournament && liveSetupSession == null && session == null,
+    ) {
+        activeTab = MainTab.LIBRARY
+        openAddTagInSettings = false
     }
 
     if (!onboarded) {
@@ -656,99 +727,6 @@ fun LibraryScreen(
             store.onboarded = true
             onboarded = true
         })
-        return
-    }
-
-    if (showSettings) {
-        val allLibraryWallpapers = (state as? LibraryState.Ready)?.wallpapers.orEmpty()
-        val availableUris = remember(allLibraryWallpapers) {
-            allLibraryWallpapers.mapTo(HashSet()) { it.uri.toString() }
-        }
-        SettingsScreen(
-            settings = appSettings,
-            folders = folders.toList(),
-            inaccessibleRoots = inaccessibleRoots.toList(),
-            subfolders = subfolders.toList(),
-            nestedFolderWarning = nestedFolderWarning,
-            tags = tags.toList(),
-            wallpaperTags = wallpaperTags.toMap(),
-            openAddTagImmediately = openAddTagInSettings,
-            onDismissNestedWarning = { nestedFolderWarning = false },
-            onAddFolder = { picker.launch(null) },
-            onRemoveFolder = { uri ->
-                repository.removeFolder(uri)
-                nestedFolderWarning = false
-                scan(useCacheFirst = false)
-            },
-            onToggleSubfolderExcluded = { sub, excluded ->
-                repository.setSubfolderExcluded(sub.rootUri, sub.subfolderId, sub.displayName, excluded)
-                scan(useCacheFirst = false)
-            },
-            onUpdateSettings = { transform -> settingsStore.update(transform) },
-            onResetBarPosition = { settingsStore.resetBarPosition() },
-            onResetDefaults = { settingsStore.resetToDefaults() },
-            onCreateTag = { name -> createTag(name) },
-            onRenameTag = { id, name -> renameTag(id, name) },
-            onDeleteTag = { id -> deleteTag(id) },
-            dayNightPair = dayNightPair,
-            availableWallpaperUris = availableUris,
-            backupPendingPreview = pendingBackupPreview,
-            backupStatusMessage = backupStatusMessage,
-            backupStatusIsError = backupStatusIsError,
-            onClearDaySlot = {
-                val updated = dayNightPair.copy(dayUri = "", dayFingerprint = "", dayName = "")
-                dayNightPair = updated
-                liveController.saveDayNightPair(updated)
-            },
-            onClearNightSlot = {
-                val updated = dayNightPair.copy(nightUri = "", nightFingerprint = "", nightName = "")
-                dayNightPair = updated
-                liveController.saveDayNightPair(updated)
-            },
-            onActivateDayNight = {
-                liveController.activateDayNightMode(dayNightPair)
-                LivePermissions.openLiveWallpaperChooser(context)
-            },
-            onReturnToAudition = {
-                liveController.returnToAuditionMode()
-            },
-            onExportBackup = {
-                backupExportLauncher.launch("wallaudition_backup.json")
-            },
-            onPickBackupToImport = {
-                backupImportLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-            },
-            onConfirmBackupImport = { replaceExisting ->
-                val payload = pendingBackupPreview ?: return@SettingsScreen
-                pendingBackupPreview = null
-                scope.launch {
-                    val uriByFp = buildMap {
-                        allLibraryWallpapers.forEach { wp ->
-                            val fp = keyOf(wp)
-                            if (fp.isNotEmpty()) put(fp, wp.uri.toString())
-                        }
-                    }
-                    val res = BackupManager.applyImport(context, payload, replaceExisting, uriByFp)
-                    if (res.isSuccess) {
-                        hydrateStores(activeTarget)
-                        liveController.refreshTagsAndStores()
-                        backupStatusIsError = false
-                        backupStatusMessage = context.getString(
-                            if (replaceExisting) R.string.backup_import_replaced else R.string.backup_import_merged,
-                        )
-                    } else {
-                        backupStatusIsError = true
-                        backupStatusMessage = context.getString(R.string.backup_invalid_file)
-                    }
-                }
-            },
-            onDismissBackupPreview = { pendingBackupPreview = null },
-            onClose = {
-                showSettings = false
-                openAddTagInSettings = false
-                liveController.refreshTagsAndStores()
-            },
-        )
         return
     }
 
@@ -1063,516 +1041,869 @@ fun LibraryScreen(
         return
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .safeDrawingPadding(),
+    val allLibraryWallpapers = (state as? LibraryState.Ready)?.wallpapers.orEmpty()
+    fun resolvedOf(item: Wallpaper) = TargetRules.resolveDecision(
+        fingerprint = keyOf(item),
+        target = activeTarget,
+        targetDecisions = targetDecisions,
+        sharedDecisions = sharedDecisions,
+    )
+    val visible = remember(
+        allLibraryWallpapers,
+        filter,
+        selectedTagId,
+        smartFilters,
+        activeTarget,
+        sharedDecisions.toMap(),
+        targetDecisions.toMap(),
+        wallpaperTags.toMap(),
+        analysisMap.toMap(),
+        resolvedFingerprints.toMap(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, top = 8.dp, end = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(R.string.app_name),
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-            IconButton(
-                onClick = { showSettings = true },
-                modifier = Modifier.testTag("library_settings_button"),
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_settings),
-                    contentDescription = stringResource(R.string.settings_title),
-                    tint = MaterialTheme.colorScheme.onBackground,
-                )
-            }
-        }
+        SmartFilterRules.filter(
+            items = allLibraryWallpapers,
+            filter = filter,
+            selectedTagId = selectedTagId,
+            smart = smartFilters,
+            nameOf = { it.name },
+            keyOf = ::keyOf,
+            decisionOf = { resolvedOf(it).decision },
+            tagsOf = { key -> wallpaperTags[key].orEmpty() },
+            analysisOf = { item -> analysisMap[item.uri.toString()] },
+        )
+    }
 
-        when (val current = state) {
-            LibraryState.NoFolder -> CenteredMessage(
-                text = stringResource(R.string.library_no_folder),
-                buttonText = stringResource(R.string.library_pick_folder),
-                onButton = { picker.launch(null) },
-                buttonTestTag = "pick_folder_button",
-            )
+    if (showSmartFilters) {
+        SmartFiltersDialog(
+            state = smartFilters,
+            matchCount = visible.size,
+            analyzedCount = analysisMap.size.coerceAtMost(allLibraryWallpapers.size),
+            totalCount = allLibraryWallpapers.size,
+            tags = tags.toList(),
+            selectedTagId = selectedTagId,
+            onSelectTag = { selectedTagId = it },
+            onChange = { smartFilters = it },
+            onClear = {
+                smartFilters = smartFilters.cleared()
+                selectedTagId = null
+            },
+            onDismiss = { showSmartFilters = false },
+        )
+    }
 
-            is LibraryState.Scanning -> Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator()
-                    Text(
-                        text = if (current.foundCount > 0) {
-                            stringResource(R.string.library_scanning_count, current.foundCount)
-                        } else {
-                            stringResource(R.string.library_scanning)
-                        },
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 16.dp),
-                    )
-                }
-            }
-
-            LibraryState.Empty -> CenteredMessage(
-                text = stringResource(R.string.library_empty),
-                buttonText = stringResource(R.string.library_pick_folder),
-                onButton = { picker.launch(null) },
-                buttonTestTag = "pick_folder_empty_button",
-            )
-
-            is LibraryState.Ready -> {
-                val wallpapers = current.wallpapers
-                fun resolvedOf(item: Wallpaper) = TargetRules.resolveDecision(
-                    fingerprint = keyOf(item),
-                    target = activeTarget,
-                    targetDecisions = targetDecisions,
-                    sharedDecisions = sharedDecisions,
-                )
-                val decidedCount = wallpapers.count { resolvedOf(it).decision != null }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, top = 2.dp, end = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+    val showBottomBar = state !is LibraryState.NoFolder
+    Scaffold(
+        contentWindowInsets = WindowInsets.safeDrawing,
+        bottomBar = {
+            if (showBottomBar) {
+                NavigationBar(
+                    modifier = Modifier.testTag("main_navigation_bar"),
                 ) {
-                    Text(
-                        text = stringResource(R.string.library_progress, decidedCount, wallpapers.size),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    NavigationBarItem(
+                        selected = activeTab == MainTab.LIBRARY,
+                        onClick = { activeTab = MainTab.LIBRARY },
+                        icon = {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_nav_library),
+                                contentDescription = stringResource(R.string.nav_library),
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.nav_library),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        modifier = Modifier.testTag("nav_tab_library"),
                     )
-                    if (indexingProgress != null) {
-                        Text(
-                            text = stringResource(
-                                R.string.library_indexing_progress,
-                                indexingProgress!!.done,
-                                indexingProgress!!.total,
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    } else if (analysisProgress != null) {
-                        Text(
-                            text = stringResource(
-                                R.string.analysis_progress_label,
-                                analysisProgress!!.done,
-                                analysisProgress!!.total,
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                }
-                val barProgress = indexingProgress ?: analysisProgress
-                barProgress?.let { progress ->
-                    val fraction = if (progress.total > 0) (progress.done.toFloat() / progress.total.toFloat()).coerceIn(0f, 1f) else 0f
-                    LinearProgressIndicator(
-                        progress = { fraction },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                    NavigationBarItem(
+                        selected = activeTab == MainTab.CURATE,
+                        onClick = { activeTab = MainTab.CURATE },
+                        icon = {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_nav_curate),
+                                contentDescription = stringResource(R.string.nav_curate),
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.nav_curate),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        modifier = Modifier.testTag("nav_tab_curate"),
+                    )
+                    NavigationBarItem(
+                        selected = activeTab == MainTab.AUTO,
+                        onClick = { activeTab = MainTab.AUTO },
+                        icon = {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_nav_auto),
+                                contentDescription = stringResource(R.string.nav_auto),
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.nav_auto),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        modifier = Modifier.testTag("nav_tab_auto"),
+                    )
+                    NavigationBarItem(
+                        selected = activeTab == MainTab.SETTINGS,
+                        onClick = { activeTab = MainTab.SETTINGS },
+                        icon = {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_settings),
+                                contentDescription = stringResource(R.string.nav_settings),
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.nav_settings),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        modifier = Modifier.testTag("nav_tab_settings"),
                     )
                 }
-                // ScreenTarget selector (SHARED / HOME / LOCK)
-                TargetSelectorRow(
-                    selected = activeTarget,
-                    onSelect = { activeTarget = it },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                )
+            }
+        },
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            when (activeTab) {
+                MainTab.LIBRARY -> {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        val activeFilterCount = smartFilters.activeFacetCount + if (selectedTagId != null) 1 else 0
+                        val readyWallpapers = (state as? LibraryState.Ready)?.wallpapers.orEmpty()
+                        val resumeIndex = if (readyWallpapers.isNotEmpty()) {
+                            SortingLogic.resumeIndex(
+                                items = readyWallpapers,
+                                lastSeenKey = store.lastSeenFingerprint,
+                                keyOf = ::keyOf,
+                                decisionOf = { resolvedOf(it).decision },
+                            )
+                        } else {
+                            -1
+                        }
+                        val decidedCount = readyWallpapers.count { resolvedOf(it).decision != null }
 
-                val visible = SmartFilterRules.filter(
-                    items = wallpapers,
-                    filter = filter,
-                    selectedTagId = selectedTagId,
-                    smart = smartFilters,
-                    nameOf = { it.name },
-                    keyOf = ::keyOf,
-                    decisionOf = { resolvedOf(it).decision },
-                    tagsOf = { key -> wallpaperTags[key].orEmpty() },
-                    analysisOf = { item -> analysisMap[item.uri.toString()] },
-                )
-
-                statusBannerMessage?.let { msg ->
-                    Card(
-                        shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                    ) {
+                        // Slim single-line top bar: Title + Search + Filters (with badge) + Live
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                .padding(start = 16.dp, top = 4.dp, end = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = msg,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                text = stringResource(R.string.app_name),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            TextButton(
-                                onClick = { statusBannerMessage = null },
-                                modifier = Modifier.heightIn(min = 48.dp),
+                            if (state is LibraryState.Ready) {
+                                IconButton(
+                                    onClick = { showSearch = !showSearch },
+                                    modifier = Modifier.testTag("search_toggle_button"),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_search),
+                                        contentDescription = stringResource(R.string.search_action),
+                                        tint = if (showSearch || smartFilters.searchQuery.isNotBlank()) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onBackground
+                                        },
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { showSmartFilters = true },
+                                    modifier = Modifier.testTag("smart_filters_button"),
+                                ) {
+                                    BadgedBox(
+                                        badge = {
+                                            if (activeFilterCount > 0) {
+                                                Badge { Text(activeFilterCount.toString()) }
+                                            }
+                                        },
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_filter),
+                                            contentDescription = stringResource(R.string.smart_filters_button),
+                                            tint = if (activeFilterCount > 0) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onBackground
+                                            },
+                                        )
+                                    }
+                                }
+                                if (visible.isNotEmpty()) {
+                                    Button(
+                                        onClick = {
+                                            val liveStart = if (
+                                                filter == LibraryFilter.ALL &&
+                                                selectedTagId == null &&
+                                                !smartFilters.hasAnyActive &&
+                                                resumeIndex >= 0
+                                            ) {
+                                                resumeIndex
+                                            } else {
+                                                0
+                                            }
+                                            liveSetupSession = ViewerSession(
+                                                items = visible,
+                                                startIndex = liveStart,
+                                                filter = filter,
+                                                tagId = selectedTagId,
+                                                target = activeTarget,
+                                            )
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .padding(start = 4.dp)
+                                            .testTag("start_live_session_chip"),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.library_live_session_short),
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        when (val current = state) {
+                            LibraryState.NoFolder -> CenteredMessage(
+                                text = stringResource(R.string.library_no_folder),
+                                buttonText = stringResource(R.string.library_pick_folder),
+                                onButton = { picker.launch(null) },
+                                buttonTestTag = "pick_folder_button",
+                            )
+
+                            is LibraryState.Scanning -> Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Text(stringResource(R.string.live_dismiss))
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    CircularProgressIndicator()
+                                    Text(
+                                        text = if (current.foundCount > 0) {
+                                            stringResource(R.string.library_scanning_count, current.foundCount)
+                                        } else {
+                                            stringResource(R.string.library_scanning)
+                                        },
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(top = 16.dp),
+                                    )
+                                }
+                            }
+
+                            LibraryState.Empty -> CenteredMessage(
+                                text = stringResource(R.string.library_empty),
+                                buttonText = stringResource(R.string.library_pick_folder),
+                                onButton = { picker.launch(null) },
+                                buttonTestTag = "pick_folder_empty_button",
+                            )
+
+                            is LibraryState.Ready -> {
+                                val wallpapers = current.wallpapers
+
+                                // Compact progress row with inline Resume action when incomplete.
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 16.dp, end = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stringResource(R.string.library_progress, decidedCount, wallpapers.size),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (indexingProgress != null) {
+                                            Text(
+                                                text = stringResource(
+                                                    R.string.library_indexing_progress,
+                                                    indexingProgress!!.done,
+                                                    indexingProgress!!.total,
+                                                ),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        } else if (analysisProgress != null) {
+                                            Text(
+                                                text = stringResource(
+                                                    R.string.analysis_progress_label,
+                                                    analysisProgress!!.done,
+                                                    analysisProgress!!.total,
+                                                ),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                    }
+                                    if (resumeIndex >= 0 && decidedCount < wallpapers.size) {
+                                        TextButton(
+                                            onClick = {
+                                                session = ViewerSession(
+                                                    items = wallpapers,
+                                                    startIndex = resumeIndex,
+                                                    filter = LibraryFilter.ALL,
+                                                    tagId = null,
+                                                    target = activeTarget,
+                                                )
+                                            },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("resume_chip"),
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.library_resume_short),
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
+                                val barProgress = indexingProgress ?: analysisProgress
+                                barProgress?.let { progress ->
+                                    val fraction = if (progress.total > 0) {
+                                        (progress.done.toFloat() / progress.total.toFloat()).coerceIn(0f, 1f)
+                                    } else {
+                                        0f
+                                    }
+                                    LinearProgressIndicator(
+                                        progress = { fraction },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 2.dp),
+                                    )
+                                }
+
+                                // Slim ScreenTarget selector (Both / Home / Lock)
+                                TargetSelectorRow(
+                                    selected = activeTarget,
+                                    onSelect = { activeTarget = it },
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                                )
+
+                                statusBannerMessage?.let { msg ->
+                                    Card(
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 2.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 12.dp, end = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Text(
+                                                text = msg,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            TextButton(
+                                                onClick = { statusBannerMessage = null },
+                                                modifier = Modifier.heightIn(min = 48.dp),
+                                            ) {
+                                                Text(stringResource(R.string.live_dismiss))
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // 1-line slim dismissible ended-session reminder
+                                if (liveState.endedNoticePending) {
+                                    Card(
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 2.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 12.dp, end = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.library_ended_strip),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            TextButton(
+                                                onClick = {
+                                                    liveController.dismissEndedNotice()
+                                                    LivePermissions.openSystemWallpaperPicker(context)
+                                                },
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("live_restore_wallpaper_button"),
+                                            ) {
+                                                Text(stringResource(R.string.live_open_wallpaper_picker), maxLines = 1)
+                                            }
+                                            TextButton(
+                                                onClick = { liveController.dismissEndedNotice() },
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("live_dismiss_reminder_button"),
+                                            ) {
+                                                Text(stringResource(R.string.live_dismiss), maxLines = 1)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // 1-line slim dismissible paused-rotation notice after live audition
+                                if (appSettings.rotationPausedByAudition && !liveState.isActive) {
+                                    Card(
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 2.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 12.dp, end = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.library_paused_rotation_strip),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            TextButton(
+                                                onClick = { liveController.resumePausedRotation() },
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("resume_paused_rotation_button"),
+                                            ) {
+                                                Text(stringResource(R.string.library_resume_rotation_action), maxLines = 1)
+                                            }
+                                            TextButton(
+                                                onClick = { liveController.dismissPausedRotationNotice() },
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("dismiss_paused_rotation_button"),
+                                            ) {
+                                                Text(stringResource(R.string.live_dismiss), maxLines = 1)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (showSearch || smartFilters.searchQuery.isNotBlank()) {
+                                    OutlinedTextField(
+                                        value = smartFilters.searchQuery,
+                                        onValueChange = { q -> smartFilters = smartFilters.copy(searchQuery = q) },
+                                        singleLine = true,
+                                        placeholder = { Text(stringResource(R.string.search_hint)) },
+                                        trailingIcon = {
+                                            if (smartFilters.searchQuery.isNotEmpty()) {
+                                                TextButton(
+                                                    onClick = { smartFilters = smartFilters.copy(searchQuery = "") },
+                                                    modifier = Modifier.heightIn(min = 48.dp),
+                                                ) {
+                                                    Text(stringResource(R.string.smart_filters_clear))
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 2.dp)
+                                            .testTag("search_input_field"),
+                                    )
+                                }
+
+                                // Single decision filter row
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    items(LibraryFilter.entries) { entry ->
+                                        val count = when (entry) {
+                                            LibraryFilter.ALL -> wallpapers.size
+                                            LibraryFilter.UNDECIDED -> wallpapers.size - decidedCount
+                                            LibraryFilter.KEEP -> wallpapers.count { resolvedOf(it).decision == Decision.KEEP }
+                                            LibraryFilter.MAYBE -> wallpapers.count { resolvedOf(it).decision == Decision.MAYBE }
+                                            LibraryFilter.REJECT -> wallpapers.count { resolvedOf(it).decision == Decision.REJECT }
+                                        }
+                                        FilterChip(
+                                            selected = filter == entry,
+                                            onClick = { filter = entry },
+                                            label = {
+                                                Text(
+                                                    stringResource(
+                                                        R.string.library_filter_count,
+                                                        stringResource(entry.labelRes()),
+                                                        count,
+                                                    ),
+                                                )
+                                            },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("filter_chip_${entry.name.lowercase()}"),
+                                        )
+                                    }
+                                }
+
+                                // Show removable active filter/tag bar only when a tag or smart filter is active
+                                val selectedTag = selectedTagId?.let { id -> tags.find { it.id == id } }
+                                if (smartFilters.hasAnyActive || selectedTag != null) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (selectedTag != null) {
+                                            AssistChip(
+                                                onClick = { selectedTagId = null },
+                                                label = {
+                                                    Text(TagLabelHelper.tagLabel(context, selectedTag) + " ×")
+                                                },
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("active_tag_clear_chip"),
+                                            )
+                                        }
+                                        Text(
+                                            text = stringResource(R.string.smart_filters_active_bar, visible.size),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TextButton(
+                                            onClick = {
+                                                smartFilters = smartFilters.cleared()
+                                                selectedTagId = null
+                                                showSearch = false
+                                            },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("active_filters_clear_button"),
+                                        ) {
+                                            Text(stringResource(R.string.smart_filters_clear))
+                                        }
+                                    }
+                                }
+
+                                if (visible.isEmpty()) {
+                                    CenteredMessage(text = stringResource(R.string.library_filter_empty))
+                                } else {
+                                    LazyVerticalGrid(
+                                        state = libraryGridState,
+                                        columns = GridCells.Adaptive(minSize = 96.dp),
+                                        contentPadding = PaddingValues(8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        itemsIndexed(
+                                            items = visible,
+                                            key = { _, item -> item.uri.toString() },
+                                        ) { index, wallpaper ->
+                                            val thumbRequest = remember(wallpaper.uri) {
+                                                ImageRequest.Builder(context)
+                                                    .data(wallpaper.uri)
+                                                    .size(300)
+                                                    .build()
+                                            }
+                                            val resolved = resolvedOf(wallpaper)
+                                            Box(
+                                                modifier = Modifier
+                                                    .aspectRatio(0.55f)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(MaterialTheme.colorScheme.surface)
+                                                    .clickable {
+                                                        session = ViewerSession(
+                                                            items = visible,
+                                                            startIndex = index,
+                                                            filter = filter,
+                                                            tagId = selectedTagId,
+                                                            target = activeTarget,
+                                                        )
+                                                    },
+                                            ) {
+                                                AsyncImage(
+                                                    model = thumbRequest,
+                                                    contentDescription = wallpaper.name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                                val itemAnalysis = analysisMap[wallpaper.uri.toString()]
+                                                if (itemAnalysis != null && (itemAnalysis.isLowQuality || itemAnalysis.needsTopDim)) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .padding(6.dp)
+                                                            .size(10.dp)
+                                                            .clip(CircleShape)
+                                                            .background(MaterialTheme.colorScheme.tertiary),
+                                                    )
+                                                }
+                                                resolved.decision?.let { dec ->
+                                                    val label = stringResource(dec.labelRes()) +
+                                                        if (resolved.isInherited) " ·" else ""
+                                                    Text(
+                                                        text = label,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = dec.contentColor(),
+                                                        modifier = Modifier
+                                                            .align(Alignment.BottomStart)
+                                                            .padding(6.dp)
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .background(dec.containerColor())
+                                                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                if (showSmartFilters) {
-                    SmartFiltersDialog(
-                        state = smartFilters,
-                        matchCount = visible.size,
-                        analyzedCount = analysisMap.size.coerceAtMost(wallpapers.size),
-                        totalCount = wallpapers.size,
-                        onChange = { smartFilters = it },
-                        onClear = { smartFilters = smartFilters.cleared() },
-                        onDismiss = { showSmartFilters = false },
+                MainTab.CURATE -> {
+                    CurateTab(
+                        wallpapers = allLibraryWallpapers,
+                        tournamentEligibleCount = visible.size,
+                        keyOf = ::keyOf,
+                        decisionOf = { resolvedOf(it).decision },
+                        analysisMap = analysisMap.toMap(),
+                        sensitivity = appSettings.similaritySensitivity,
+                        onOpenTournament = {
+                            tournamentItems = visible
+                            showTournament = true
+                        },
+                        onOpenDuplicates = {
+                            showSummary = true
+                        },
+                        onOpenCleanup = { report ->
+                            cleanupDuplicateReport = report
+                            showCleanup = true
+                        },
                     )
                 }
 
-                if (liveState.endedNoticePending) {
-                    Card(
-                        shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.live_ended_reminder),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    onClick = {
-                                        liveController.dismissEndedNotice()
-                                        LivePermissions.openSystemWallpaperPicker(context)
-                                    },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("live_restore_wallpaper_button"),
-                                ) {
-                                    Text(stringResource(R.string.live_open_wallpaper_picker))
-                                }
-                                TextButton(
-                                    onClick = { liveController.dismissEndedNotice() },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("live_dismiss_reminder_button"),
-                                ) {
-                                    Text(stringResource(R.string.live_dismiss))
-                                }
+                MainTab.AUTO -> {
+                    AutoRotationTab(
+                        config = appSettings.rotation,
+                        slotRules = rotationSlotRules.toMap(),
+                        wallpapers = allLibraryWallpapers,
+                        keyOf = ::keyOf,
+                        tags = tags.toList(),
+                        subfolders = subfolders.toList(),
+                        statusMessage = autoStatusMessage,
+                        onDismissStatus = { autoStatusMessage = null },
+                        onSetMode = { mode ->
+                            liveController.setRotationMode(mode)
+                            autoStatusMessage = null
+                        },
+                        onUpdateConfig = { cfg ->
+                            val clamped = cfg.clamped()
+                            settingsStore.update { it.copy(rotation = clamped) }
+                            RotationScheduler.sync(context, clamped)
+                            if (clamped.mode == RotationMode.LIVE_SHARED) {
+                                liveController.refreshLiveSharedSlots()
                             }
-                        }
-                    }
-                }
-
-                val resumeIndex = SortingLogic.resumeIndex(
-                    items = wallpapers,
-                    lastSeenKey = store.lastSeenFingerprint,
-                    keyOf = ::keyOf,
-                    decisionOf = { resolvedOf(it).decision },
-                )
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (visible.isNotEmpty()) {
-                        item {
-                            AssistChip(
-                                onClick = {
-                                    val liveStart = if (
-                                        filter == LibraryFilter.ALL &&
-                                        selectedTagId == null &&
-                                        !smartFilters.hasAnyActive &&
-                                        resumeIndex >= 0
-                                    ) {
-                                        resumeIndex
-                                    } else {
-                                        0
-                                    }
-                                    liveSetupSession = ViewerSession(
-                                        items = visible,
-                                        startIndex = liveStart,
-                                        filter = filter,
-                                        tagId = selectedTagId,
-                                        target = activeTarget,
-                                    )
-                                },
-                                label = { Text(stringResource(R.string.live_start_chip)) },
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("start_live_session_chip"),
-                            )
-                        }
-                    }
-                    if (resumeIndex >= 0 && decidedCount < wallpapers.size) {
-                        item {
-                            AssistChip(
-                                onClick = {
-                                    session = ViewerSession(
-                                        items = wallpapers,
-                                        startIndex = resumeIndex,
-                                        filter = LibraryFilter.ALL,
-                                        tagId = null,
-                                        target = activeTarget,
-                                    )
-                                },
-                                label = { Text(stringResource(R.string.library_resume)) },
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("resume_chip"),
-                            )
-                        }
-                    }
-                    item {
-                        FilterChip(
-                            selected = smartFilters.activeFacetCount > 0,
-                            onClick = { showSmartFilters = true },
-                            label = {
-                                Text(
-                                    if (smartFilters.activeFacetCount > 0) {
-                                        stringResource(R.string.smart_filters_button_count, smartFilters.activeFacetCount)
-                                    } else {
-                                        stringResource(R.string.smart_filters_button)
-                                    },
-                                )
-                            },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("smart_filters_button"),
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = showSearch || smartFilters.searchQuery.isNotBlank(),
-                            onClick = { showSearch = !showSearch },
-                            label = { Text(stringResource(R.string.search_action)) },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("search_toggle_button"),
-                        )
-                    }
-                    item {
-                        AssistChip(
-                            onClick = { showSummary = true },
-                            label = { Text(stringResource(R.string.summary_button)) },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("summary_button"),
-                        )
-                    }
-                    if (visible.size >= 2) {
-                        item {
-                            AssistChip(
-                                onClick = {
-                                    tournamentItems = visible
-                                    showTournament = true
-                                },
-                                label = { Text(stringResource(R.string.tournament_button)) },
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("tournament_button"),
-                            )
-                        }
-                    }
-                }
-                if (showSearch || smartFilters.searchQuery.isNotBlank()) {
-                    OutlinedTextField(
-                        value = smartFilters.searchQuery,
-                        onValueChange = { q -> smartFilters = smartFilters.copy(searchQuery = q) },
-                        singleLine = true,
-                        placeholder = { Text(stringResource(R.string.search_hint)) },
-                        trailingIcon = {
-                            if (smartFilters.searchQuery.isNotEmpty()) {
-                                TextButton(
-                                    onClick = { smartFilters = smartFilters.copy(searchQuery = "") },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) {
-                                    Text(stringResource(R.string.smart_filters_clear))
+                        },
+                        onSaveSlotRule = { rule ->
+                            rotationSlotRules[rule.slotKey] = rule
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    WallAuditionDatabase.getInstance(context).saveRotationSlot(rule)
+                                }
+                                if (appSettings.rotation.mode == RotationMode.LIVE_SHARED) {
+                                    liveController.refreshLiveSharedSlots()
                                 }
                             }
                         },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
-                            .testTag("search_input_field"),
+                        onApplyLiveWallpaper = {
+                            liveController.setRotationMode(RotationMode.LIVE_SHARED)
+                            LivePermissions.openLiveWallpaperChooser(context)
+                        },
+                        onSwitchSlotNow = { target, period ->
+                            scope.launch {
+                                val outcome = RotationExecutor.rotateForPeriod(
+                                    context = context,
+                                    period = period,
+                                    config = appSettings.rotation,
+                                    force = true,
+                                    onlyTarget = target,
+                                )
+                                hydrateStores(activeTarget)
+                                autoStatusMessage = when {
+                                    outcome.homeApplied && outcome.lockApplied ->
+                                        context.getString(R.string.auto_applied_both, outcome.appliedHomeName, outcome.appliedLockName)
+                                    outcome.homeApplied ->
+                                        context.getString(R.string.auto_applied_home, outcome.appliedHomeName)
+                                    outcome.lockApplied ->
+                                        context.getString(R.string.auto_applied_lock, outcome.appliedLockName)
+                                    outcome.homeNoMatch || outcome.lockNoMatch ->
+                                        context.getString(R.string.auto_apply_no_match)
+                                    outcome.homeSkippedSame || outcome.lockSkippedSame ->
+                                        context.getString(R.string.auto_apply_skipped)
+                                    else ->
+                                        context.getString(R.string.auto_apply_no_match)
+                                }
+                            }
+                        },
+                        onTestLockNow = { period ->
+                            scope.launch {
+                                val outcome = RotationExecutor.rotateForPeriod(
+                                    context = context,
+                                    period = period,
+                                    config = appSettings.rotation,
+                                    force = true,
+                                    onlyTarget = ScreenTarget.LOCK,
+                                )
+                                hydrateStores(activeTarget)
+                                autoStatusMessage = when {
+                                    outcome.lockApplied ->
+                                        context.getString(R.string.auto_applied_lock, outcome.appliedLockName)
+                                    outcome.lockNoMatch ->
+                                        context.getString(R.string.auto_apply_no_match)
+                                    outcome.lockSkippedSame ->
+                                        context.getString(R.string.auto_apply_skipped)
+                                    else ->
+                                        context.getString(R.string.auto_apply_no_match)
+                                }
+                            }
+                        },
                     )
                 }
-                if (smartFilters.hasAnyActive) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.smart_filters_active_bar, visible.size),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        TextButton(
-                            onClick = {
-                                smartFilters = smartFilters.cleared()
-                                showSearch = false
-                            },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("active_filters_clear_button"),
-                        ) {
-                            Text(stringResource(R.string.smart_filters_clear))
-                        }
-                    }
-                }
-                // Decision filter row
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(LibraryFilter.entries) { entry ->
-                        val count = when (entry) {
-                            LibraryFilter.ALL -> wallpapers.size
-                            LibraryFilter.UNDECIDED -> wallpapers.size - decidedCount
-                            LibraryFilter.KEEP -> wallpapers.count { resolvedOf(it).decision == Decision.KEEP }
-                            LibraryFilter.MAYBE -> wallpapers.count { resolvedOf(it).decision == Decision.MAYBE }
-                            LibraryFilter.REJECT -> wallpapers.count { resolvedOf(it).decision == Decision.REJECT }
-                        }
-                        FilterChip(
-                            selected = filter == entry,
-                            onClick = { filter = entry },
-                            label = {
-                                Text(
-                                    stringResource(
-                                        R.string.library_filter_count,
-                                        stringResource(entry.labelRes()),
-                                        count,
-                                    ),
-                                )
-                            },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("filter_chip_${entry.name.lowercase()}"),
-                        )
-                    }
-                }
-                // Mood tag filter row
-                if (tags.isNotEmpty()) {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        item {
-                            FilterChip(
-                                selected = selectedTagId == null,
-                                onClick = { selectedTagId = null },
-                                label = { Text(stringResource(R.string.tags_filter_all)) },
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("tag_filter_all"),
-                            )
-                        }
-                        items(tags, key = { it.id }) { tag ->
-                            FilterChip(
-                                selected = selectedTagId == tag.id,
-                                onClick = { selectedTagId = if (selectedTagId == tag.id) null else tag.id },
-                                label = { Text(TagLabelHelper.tagLabel(context, tag)) },
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("tag_filter_${tag.id}"),
-                            )
-                        }
-                    }
-                }
 
-                if (visible.isEmpty()) {
-                    CenteredMessage(text = stringResource(R.string.library_filter_empty))
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 96.dp),
-                        contentPadding = PaddingValues(8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        itemsIndexed(
-                            items = visible,
-                            key = { _, item -> item.uri.toString() },
-                        ) { index, wallpaper ->
-                            val thumbRequest = remember(wallpaper.uri) {
-                                ImageRequest.Builder(context)
-                                    .data(wallpaper.uri)
-                                    .size(300)
-                                    .build()
-                            }
-                            val resolved = resolvedOf(wallpaper)
-                            Box(
-                                modifier = Modifier
-                                    .aspectRatio(0.55f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surface)
-                                    .clickable {
-                                        session = ViewerSession(
-                                            items = visible,
-                                            startIndex = index,
-                                            filter = filter,
-                                            tagId = selectedTagId,
-                                            target = activeTarget,
-                                        )
-                                    },
-                            ) {
-                                AsyncImage(
-                                    model = thumbRequest,
-                                    contentDescription = wallpaper.name,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                                val itemAnalysis = analysisMap[wallpaper.uri.toString()]
-                                if (itemAnalysis != null && (itemAnalysis.isLowQuality || itemAnalysis.needsTopDim)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(6.dp)
-                                            .size(10.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.tertiary),
-                                    )
-                                }
-                                resolved.decision?.let { dec ->
-                                    val label = stringResource(dec.labelRes()) +
-                                        if (resolved.isInherited) " ·" else ""
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = dec.contentColor(),
-                                        modifier = Modifier
-                                            .align(Alignment.BottomStart)
-                                            .padding(6.dp)
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(dec.containerColor())
-                                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                                    )
-                                }
-                            }
-                        }
+                MainTab.SETTINGS -> {
+                    val availableUris = remember(allLibraryWallpapers) {
+                        allLibraryWallpapers.mapTo(HashSet()) { it.uri.toString() }
                     }
+                    SettingsScreen(
+                        settings = appSettings,
+                        folders = folders.toList(),
+                        inaccessibleRoots = inaccessibleRoots.toList(),
+                        subfolders = subfolders.toList(),
+                        nestedFolderWarning = nestedFolderWarning,
+                        tags = tags.toList(),
+                        wallpaperTags = wallpaperTags.toMap(),
+                        openAddTagImmediately = openAddTagInSettings,
+                        onDismissNestedWarning = { nestedFolderWarning = false },
+                        onAddFolder = { picker.launch(null) },
+                        onRemoveFolder = { uri ->
+                            repository.removeFolder(uri)
+                            nestedFolderWarning = false
+                            scan(useCacheFirst = false)
+                        },
+                        onToggleSubfolderExcluded = { sub, excluded ->
+                            repository.setSubfolderExcluded(sub.rootUri, sub.subfolderId, sub.displayName, excluded)
+                            scan(useCacheFirst = false)
+                        },
+                        onUpdateSettings = { transform -> settingsStore.update(transform) },
+                        onResetBarPosition = { settingsStore.resetBarPosition() },
+                        onResetDefaults = { settingsStore.resetToDefaults() },
+                        onCreateTag = { name -> createTag(name) },
+                        onRenameTag = { id, name -> renameTag(id, name) },
+                        onDeleteTag = { id -> deleteTag(id) },
+                        dayNightPair = dayNightPair,
+                        availableWallpaperUris = availableUris,
+                        backupPendingPreview = pendingBackupPreview,
+                        backupStatusMessage = backupStatusMessage,
+                        backupStatusIsError = backupStatusIsError,
+                        onExportBackup = {
+                            backupExportLauncher.launch("wallaudition_backup.json")
+                        },
+                        onPickBackupToImport = {
+                            backupImportLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                        },
+                        onConfirmBackupImport = { replaceExisting ->
+                            val payload = pendingBackupPreview ?: return@SettingsScreen
+                            pendingBackupPreview = null
+                            scope.launch {
+                                val uriByFp = buildMap {
+                                    allLibraryWallpapers.forEach { wp ->
+                                        val fp = keyOf(wp)
+                                        if (fp.isNotEmpty()) put(fp, wp.uri.toString())
+                                    }
+                                }
+                                val subfolderByName = subfolders.associate {
+                                    it.displayName.lowercase() to (it.rootUri.toString() to it.subfolderId)
+                                }
+                                val res = BackupManager.applyImport(
+                                    context = context,
+                                    payload = payload,
+                                    replaceExisting = replaceExisting,
+                                    uriByFingerprint = uriByFp,
+                                    subfolderByName = subfolderByName,
+                                )
+                                if (res.isSuccess) {
+                                    hydrateStores(activeTarget)
+                                    RotationScheduler.sync(context, settingsStore.current.rotation)
+                                    liveController.refreshTagsAndStores()
+                                    if (settingsStore.current.rotation.mode == RotationMode.LIVE_SHARED) {
+                                        liveController.refreshLiveSharedSlots()
+                                    }
+                                    backupStatusIsError = false
+                                    backupStatusMessage = context.getString(
+                                        if (replaceExisting) R.string.backup_import_replaced else R.string.backup_import_merged,
+                                    )
+                                } else {
+                                    backupStatusIsError = true
+                                    backupStatusMessage = context.getString(R.string.backup_invalid_file)
+                                }
+                            }
+                        },
+                        onDismissBackupPreview = { pendingBackupPreview = null },
+                        showHeaderBack = false,
+                        onClose = {
+                            activeTab = MainTab.LIBRARY
+                            openAddTagInSettings = false
+                            liveController.refreshTagsAndStores()
+                        },
+                    )
                 }
             }
         }

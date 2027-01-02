@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+### Phase 5.1 — 4-Tab Navigation, Viewer Cleanup & Permanent Auto-Rotation
+- Rebuilt navigation around a calm **4-tab Material 3 `NavigationBar`**
+  (`Library` / `Curate` / `Permanent` / `Settings`) with preserved grid scroll
+  position, active target, search, tags, and smart filters across tab switches.
+- Streamlined the **Library** tab so the wallpaper grid starts near the top
+  (compact top bar with Search, Filters badge & `Live`, slim target selector,
+  single decision row, collapsible tag/filter pills inside the filter dialog,
+  and 1-line dismissible session-ended / paused-rotation strips).
+- Fixed **Sorting viewer** top chrome: reduced to 4 controls (`Back`, `Tags`,
+  `Edit`, `⋮` overflow containing `Winner tools`, overlay cycle, and `4×5`/`5×6`
+  grid density), fixed `Apply %dim` legibility on bright wallpapers, and
+  re-measured dock clearance whenever overlay mode or density changes.
+- Added **`CurateTab`** putting Library stats, flat olive/amber/rose progress
+  bar, MB savings, **Tournament**, **Duplicates & similar**, and **Safe cleanup**
+  one tap away.
+- Upgraded **Permanent auto-rotation (`AutoRotationTab` + `RotationRules` +
+  `RotationExecutor` + `RotationScheduler` + `RotationJobService`)**:
+  - Three modes: `Off`, **`Separate schedule`** (4 independent Home/Lock ×
+    Day/Night slots via built-in Android `JobScheduler`, zero extra battery
+    service), and **`Live shared`** (follows phone light/dark theme with no
+    floating bar).
+  - Each slot supports **Single image**, **Tags (`ANY`/`ALL`)**, **Subfolder**
+    (including excluded subfolders directly via SAF), or **Follow Home**, with
+    DST-safe local-time Day/Night pickers, non-repeating shuffle/sequential
+    order, rejection/keep/edit protections, `Switch now`, and `Test Lock now`.
+  - Mode-aware top-bar contrast: **Android 12+ `LIVE_SHARED`** reads top-12%
+    luminance of the rendered frame for `HINT_SUPPORTS_DARK_TEXT` (subtle top
+    shadow on Android 10–11); **`STATIC_SCHEDULE`** offers an honest opt-in
+    adaptive top shadow for bright/busy images. Auditioning `Honest` previews
+    remain completely untouched.
+- Upgraded SQLite schema to **v5** (`rotation_slots`) and offline JSON Backup to
+  **v2** (backward-reading v1 seamlessly). Added silent `RECEIVE_BOOT_COMPLETED`
+  and internal `RotationJobService` (`exported="false"`) to `AndroidManifest.xml`.
+- Added JVM unit tests for `RotationRules` and `TopStripContrastMath`, updated
+  `BackupJsonCodecTest` for v1 + v2, and kept EN/AR strings synchronized.
+  *(Implemented and unit-tested; pending real-phone verification.)*
+
 ### Phase 5 — Safe Cleanup, Tournament, Winner Tools, Day/Night Mode & Backup
 - Upgraded SQLite schema to **v4** (`day_night_pairs`) and `AppSettings` with
   `engineMode` (`AUDITION` / `DAY_NIGHT`), opt-in `permanentTopContrast` (**OFF

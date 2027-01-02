@@ -23,9 +23,16 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.res.painterResource
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -116,8 +123,11 @@ internal fun SortingPagerScreen(
     val density = LocalDensity.current
     var editing by remember { mutableStateOf(false) }
     var showTagPicker by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
-    var bottomReserveDp by remember { mutableStateOf(OverlayLayoutMath.BOTTOM_RESERVE_DP) }
+    var bottomReserveDp by remember(overlayMode, gridColumns) {
+        mutableStateOf(OverlayLayoutMath.BOTTOM_RESERVE_DP)
+    }
     var pendingSaveJob by remember { mutableStateOf<Job?>(null) }
     var pendingSaveItem by remember { mutableStateOf<Wallpaper?>(null) }
     var pendingSaveEdit by remember { mutableStateOf<EditState?>(null) }
@@ -371,16 +381,6 @@ internal fun SortingPagerScreen(
                     modifier = Modifier.testTag("viewer_back_button"),
                 )
                 Box(Modifier.weight(1f))
-                if (onOpenWinnerTools != null) {
-                    ControlButton(
-                        text = stringResource(R.string.winner_button_short),
-                        onClick = {
-                            flushPendingEdit()
-                            onOpenWinnerTools(sessionItems[pagerState.currentPage])
-                        },
-                        modifier = Modifier.testTag("viewer_winner_tools_button"),
-                    )
-                }
                 ControlButton(
                     text = stringResource(R.string.tags_title),
                     onClick = { showTagPicker = true },
@@ -396,27 +396,87 @@ internal fun SortingPagerScreen(
                     },
                     modifier = Modifier.testTag("viewer_edit_button"),
                 )
-                ControlButton(
-                    text = stringResource(
-                        when (overlayMode) {
-                            OverlayMode.HOME -> R.string.overlay_home
-                            OverlayMode.LOCK -> R.string.overlay_lock
-                            OverlayMode.NONE -> R.string.overlay_none
-                        },
-                    ),
-                    onClick = {
-                        val modes = listOf(OverlayMode.HOME, OverlayMode.LOCK, OverlayMode.NONE)
-                        val next = modes[(modes.indexOf(overlayMode) + 1) % modes.size]
-                        onOverlayModeChange(next)
-                    },
-                    modifier = Modifier.testTag("viewer_overlay_button"),
-                )
-                if (overlayMode == OverlayMode.HOME) {
-                    ControlButton(
-                        text = if (gridColumns == 4) "4×5" else "5×6",
-                        onClick = { onGridColumnsChange(if (gridColumns == 4) 5 else 4) },
-                        modifier = Modifier.testTag("viewer_grid_density_button"),
-                    )
+                Box {
+                    IconButton(
+                        onClick = { showOverflowMenu = true },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.overlayScrim)
+                            .testTag("viewer_overflow_button"),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_more_vert),
+                            contentDescription = stringResource(R.string.viewer_more_options),
+                            tint = palette.onOverlay,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showOverflowMenu,
+                        onDismissRequest = { showOverflowMenu = false },
+                        containerColor = palette.overlayPanel,
+                    ) {
+                        if (onOpenWinnerTools != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = stringResource(R.string.winner_tools_title),
+                                        color = palette.onOverlay,
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    flushPendingEdit()
+                                    onOpenWinnerTools(sessionItems[pagerState.currentPage])
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("viewer_winner_tools_button"),
+                            )
+                            HorizontalDivider(color = palette.onOverlay.copy(alpha = 0.14f))
+                        }
+                        val overlayLabel = stringResource(
+                            when (overlayMode) {
+                                OverlayMode.HOME -> R.string.overlay_home
+                                OverlayMode.LOCK -> R.string.overlay_lock
+                                OverlayMode.NONE -> R.string.overlay_none
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = stringResource(R.string.viewer_menu_overlay, overlayLabel),
+                                    color = palette.onOverlay,
+                                )
+                            },
+                            onClick = {
+                                val modes = listOf(OverlayMode.HOME, OverlayMode.LOCK, OverlayMode.NONE)
+                                val next = modes[(modes.indexOf(overlayMode) + 1) % modes.size]
+                                onOverlayModeChange(next)
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("viewer_overlay_button"),
+                        )
+                        if (overlayMode == OverlayMode.HOME) {
+                            val densityLabel = if (gridColumns == 4) "4×5" else "5×6"
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = stringResource(R.string.viewer_menu_density, densityLabel),
+                                        color = palette.onOverlay,
+                                    )
+                                },
+                                onClick = {
+                                    onGridColumnsChange(if (gridColumns == 4) 5 else 4)
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("viewer_grid_density_button"),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -452,9 +512,7 @@ internal fun SortingPagerScreen(
                     .onSizeChanged { intSize ->
                         if (!editing && intSize.height > 0) {
                             val measured = with(density) { intSize.height.toDp().value } + 12f
-                            if (measured > bottomReserveDp) {
-                                bottomReserveDp = measured
-                            }
+                            bottomReserveDp = measured.coerceAtLeast(OverlayLayoutMath.BOTTOM_RESERVE_DP)
                         }
                     }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -514,7 +572,7 @@ internal fun SortingPagerScreen(
                             ) {
                                 Text(
                                     text = stringResource(R.string.viewer_apply_dim, pct),
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = palette.accentOnOverlay,
                                 )
                             }
                         }

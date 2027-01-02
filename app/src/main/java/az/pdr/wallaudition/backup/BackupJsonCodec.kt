@@ -3,6 +3,13 @@ package az.pdr.wallaudition.backup
 import az.pdr.wallaudition.editor.CropMath
 import az.pdr.wallaudition.editor.EditState
 import az.pdr.wallaudition.live.DayNightPair
+import az.pdr.wallaudition.live.RotationConfig
+import az.pdr.wallaudition.live.RotationMode
+import az.pdr.wallaudition.live.RotationOrder
+import az.pdr.wallaudition.live.RotationPeriod
+import az.pdr.wallaudition.live.RotationSlotRule
+import az.pdr.wallaudition.live.RotationSourceType
+import az.pdr.wallaudition.live.TagMatchMode
 import az.pdr.wallaudition.sorting.Decision
 import az.pdr.wallaudition.sorting.ScreenTarget
 import az.pdr.wallaudition.tags.WallpaperTag
@@ -38,11 +45,13 @@ data class BackupPayload(
     val tags: List<BackupTagEntry> = emptyList(),
     val wallpaperTags: List<BackupTagLink> = emptyList(),
     val dayNightPairs: List<DayNightPair> = emptyList(),
+    val rotationConfig: RotationConfig? = null,
+    val rotationSlotRules: List<RotationSlotRule> = emptyList(),
 ) {
     val customTagCount: Int get() = tags.count { !it.isPreset }
 
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 1
+        const val CURRENT_SCHEMA_VERSION = 2
         const val APP_SIGNATURE = "WallAuditionBackup"
     }
 }
@@ -125,6 +134,50 @@ object BackupJsonCodec {
             writeKey("nightName"); writeString(p.nightName)
             append('}')
         }
+        append("],")
+
+        writeKey("rotationConfig")
+        val cfg = payload.rotationConfig
+        if (cfg == null) {
+            append("null,")
+        } else {
+            val c = cfg.clamped()
+            append('{')
+            writeKey("mode"); writeString(c.mode.name); append(',')
+            writeKey("intervalMinutes"); append(c.intervalMinutes); append(',')
+            writeKey("order"); writeString(c.order.name); append(',')
+            writeKey("dayStartMinuteOfDay"); append(c.dayStartMinuteOfDay); append(',')
+            writeKey("nightStartMinuteOfDay"); append(c.nightStartMinuteOfDay); append(',')
+            writeKey("excludeRejected"); append(c.excludeRejected); append(',')
+            writeKey("keepOnly"); append(c.keepOnly); append(',')
+            writeKey("applySavedEdits"); append(c.applySavedEdits); append(',')
+            writeKey("mergeHomeAndLock"); append(c.mergeHomeAndLock); append(',')
+            writeKey("autoTopContrast"); append(c.autoTopContrast)
+            append("},")
+        }
+
+        writeKey("rotationSlotRules"); append('[')
+        payload.rotationSlotRules.forEachIndexed { idx, r ->
+            if (idx > 0) append(',')
+            append('{')
+            writeKey("target"); writeString(r.target.name); append(',')
+            writeKey("period"); writeString(r.period.name); append(',')
+            writeKey("sourceType"); writeString(r.sourceType.name); append(',')
+            writeKey("singleUri"); writeString(r.singleUri); append(',')
+            writeKey("singleFp"); writeString(r.singleFingerprint); append(',')
+            writeKey("singleName"); writeString(r.singleName); append(',')
+            writeKey("tagIds"); append('[')
+            r.tagIds.forEachIndexed { tIdx, tId ->
+                if (tIdx > 0) append(',')
+                writeString(tId)
+            }
+            append("],")
+            writeKey("tagMatchMode"); writeString(r.tagMatchMode.name); append(',')
+            writeKey("subfolderRootUri"); writeString(r.subfolderRootUri); append(',')
+            writeKey("subfolderId"); writeString(r.subfolderId); append(',')
+            writeKey("subfolderName"); writeString(r.subfolderName)
+            append('}')
+        }
         append(']')
         append('}')
     }
@@ -202,6 +255,59 @@ object BackupJsonCodec {
             ).takeUnless { it.isEmpty }
         }.orEmpty()
 
+        val rotationConfig = (root["rotationConfig"] as? Map<*, *>)?.let { m ->
+            val mode = runCatching { RotationMode.valueOf(m["mode"] as? String ?: "") }
+                .getOrDefault(RotationMode.OFF)
+            val order = runCatching { RotationOrder.valueOf(m["order"] as? String ?: "") }
+                .getOrDefault(RotationOrder.SHUFFLE_NO_REPEAT)
+            RotationConfig(
+                mode = mode,
+                intervalMinutes = (m["intervalMinutes"] as? Number)?.toInt()
+                    ?: RotationConfig.DEFAULT_INTERVAL_MINUTES,
+                order = order,
+                dayStartMinuteOfDay = (m["dayStartMinuteOfDay"] as? Number)?.toInt()
+                    ?: RotationConfig.DEFAULT_DAY_START_MINUTES,
+                nightStartMinuteOfDay = (m["nightStartMinuteOfDay"] as? Number)?.toInt()
+                    ?: RotationConfig.DEFAULT_NIGHT_START_MINUTES,
+                excludeRejected = (m["excludeRejected"] as? Boolean) ?: true,
+                keepOnly = (m["keepOnly"] as? Boolean) ?: false,
+                applySavedEdits = (m["applySavedEdits"] as? Boolean) ?: true,
+                mergeHomeAndLock = (m["mergeHomeAndLock"] as? Boolean) ?: false,
+                autoTopContrast = (m["autoTopContrast"] as? Boolean) ?: false,
+            ).clamped()
+        }
+
+        val rotationSlotRules = (root["rotationSlotRules"] as? List<*>)?.mapNotNull { entry ->
+            val m = entry as? Map<*, *> ?: return@mapNotNull null
+            val target = runCatching { ScreenTarget.valueOf(m["target"] as? String ?: "") }.getOrNull()
+                ?.takeIf { it == ScreenTarget.HOME || it == ScreenTarget.LOCK }
+                ?: return@mapNotNull null
+            val period = runCatching { RotationPeriod.valueOf(m["period"] as? String ?: "") }.getOrNull()
+                ?: return@mapNotNull null
+            val sourceType = runCatching { RotationSourceType.valueOf(m["sourceType"] as? String ?: "") }
+                .getOrDefault(
+                    if (target == ScreenTarget.LOCK) RotationSourceType.FOLLOW_HOME
+                    else RotationSourceType.SINGLE_IMAGE,
+                )
+            val tagIds = (m["tagIds"] as? List<*>)?.mapNotNull { (it as? String)?.takeIf(String::isNotEmpty) }
+                ?.toSet().orEmpty()
+            val matchMode = runCatching { TagMatchMode.valueOf(m["tagMatchMode"] as? String ?: "") }
+                .getOrDefault(TagMatchMode.ANY)
+            RotationSlotRule(
+                target = target,
+                period = period,
+                sourceType = sourceType,
+                singleUri = (m["singleUri"] as? String).orEmpty(),
+                singleFingerprint = (m["singleFp"] as? String).orEmpty(),
+                singleName = (m["singleName"] as? String).orEmpty(),
+                tagIds = tagIds,
+                tagMatchMode = matchMode,
+                subfolderRootUri = (m["subfolderRootUri"] as? String).orEmpty(),
+                subfolderId = (m["subfolderId"] as? String).orEmpty(),
+                subfolderName = (m["subfolderName"] as? String).orEmpty(),
+            )
+        }.orEmpty()
+
         return BackupDecodeResult.Success(
             BackupPayload(
                 schemaVersion = schema,
@@ -211,6 +317,8 @@ object BackupJsonCodec {
                 tags = tags,
                 wallpaperTags = tagLinks,
                 dayNightPairs = pairs,
+                rotationConfig = rotationConfig,
+                rotationSlotRules = rotationSlotRules,
             ),
         )
     }

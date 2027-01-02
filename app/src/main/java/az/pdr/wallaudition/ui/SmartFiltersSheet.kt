@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -24,6 +25,8 @@ import az.pdr.wallaudition.analysis.ColorFamily
 import az.pdr.wallaudition.analysis.OrientationBucket
 import az.pdr.wallaudition.analysis.QualityFilter
 import az.pdr.wallaudition.analysis.SmartFilterState
+import az.pdr.wallaudition.tags.TagLabelHelper
+import az.pdr.wallaudition.tags.WallpaperTag
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -32,10 +35,14 @@ internal fun SmartFiltersDialog(
     matchCount: Int,
     analyzedCount: Int,
     totalCount: Int,
+    tags: List<WallpaperTag> = emptyList(),
+    selectedTagId: String? = null,
+    onSelectTag: (String?) -> Unit = {},
     onChange: (SmartFilterState) -> Unit,
     onClear: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.smart_filters_title)) },
@@ -46,6 +53,26 @@ internal fun SmartFiltersDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (tags.isNotEmpty()) {
+                    SectionLabel(stringResource(R.string.tags_title))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        ChipOption(stringResource(R.string.tags_filter_all), selectedTagId == null) {
+                            onSelectTag(null)
+                        }
+                        tags.forEach { tag ->
+                            ChipOption(
+                                label = TagLabelHelper.tagLabel(context, tag),
+                                selected = selectedTagId == tag.id,
+                            ) {
+                                onSelectTag(if (selectedTagId == tag.id) null else tag.id)
+                            }
+                        }
+                    }
+                }
+
                 if (analyzedCount < totalCount) {
                     Text(
                         text = stringResource(R.string.analysis_partial_hint, analyzedCount, totalCount),

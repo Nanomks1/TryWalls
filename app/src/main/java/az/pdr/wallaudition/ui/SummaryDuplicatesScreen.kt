@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -70,6 +71,7 @@ internal fun SummaryDuplicatesScreen(
     analysisMap: Map<String, WallpaperAnalysis>,
     sensitivity: SimilaritySensitivity,
     onOpenGroupInViewer: (List<Wallpaper>, Int) -> Unit,
+    onOpenCleanup: (DuplicateReport) -> Unit = {},
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -185,11 +187,15 @@ internal fun SummaryDuplicatesScreen(
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary,
                         )
-                        Text(
-                            text = stringResource(R.string.summary_read_only_note),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        OutlinedButton(
+                            onClick = { onOpenCleanup(currentReport) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("summary_open_cleanup_button"),
+                        ) {
+                            Text(stringResource(R.string.cleanup_open_action))
+                        }
                     }
                 }
             }

@@ -58,16 +58,23 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import az.pdr.wallaudition.R
+import az.pdr.wallaudition.analysis.DuplicateReport
 import az.pdr.wallaudition.analysis.ImageAnalyzer
 import az.pdr.wallaudition.analysis.SmartFilterRules
 import az.pdr.wallaudition.analysis.SmartFilterState
 import az.pdr.wallaudition.analysis.WallpaperAnalysis
+import az.pdr.wallaudition.backup.BackupDecodeResult
+import az.pdr.wallaudition.backup.BackupManager
+import az.pdr.wallaudition.backup.BackupPayload
+import az.pdr.wallaudition.cleanup.SafFileOperations
 import az.pdr.wallaudition.data.WallAuditionDatabase
 import az.pdr.wallaudition.editor.EditState
 import az.pdr.wallaudition.editor.EditStore
+import az.pdr.wallaudition.editor.EditedWallpaperExporter
 import az.pdr.wallaudition.library.LibraryRepository
 import az.pdr.wallaudition.library.SubfolderInfo
 import az.pdr.wallaudition.library.Wallpaper
+import az.pdr.wallaudition.live.DayNightPair
 import az.pdr.wallaudition.live.LivePermissions
 import az.pdr.wallaudition.live.LiveSessionController
 import az.pdr.wallaudition.settings.AppSettingsStore
@@ -137,9 +144,23 @@ fun LibraryScreen(
     var liveSetupSession by remember { mutableStateOf<ViewerSession?>(null) }
     var showSettings by remember { mutableStateOf(false) }
     var showSummary by remember { mutableStateOf(false) }
+    var showCleanup by remember { mutableStateOf(false) }
+    var cleanupDuplicateReport by remember { mutableStateOf(DuplicateReport(emptyList(), emptyList())) }
+    var showTournament by remember { mutableStateOf(false) }
+    var tournamentItems by remember { mutableStateOf<List<Wallpaper>>(emptyList()) }
+    var winnerToolsItem by remember { mutableStateOf<Wallpaper?>(null) }
+    var winnerBusy by remember { mutableStateOf(false) }
     var showSmartFilters by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var openAddTagInSettings by remember { mutableStateOf(false) }
+
+    var dayNightPair by remember { mutableStateOf(DayNightPair()) }
+    var pendingBackupPreview by remember { mutableStateOf<BackupPayload?>(null) }
+    var backupStatusMessage by remember { mutableStateOf<String?>(null) }
+    var backupStatusIsError by remember { mutableStateOf(false) }
+    var pendingEditedCopyItem by remember { mutableStateOf<Wallpaper?>(null) }
+    var pendingFavoritesRequest by remember { mutableStateOf<Pair<Wallpaper, Boolean>?>(null) }
+    var statusBannerMessage by remember { mutableStateOf<String?>(null) }
 
     var filter by remember { mutableStateOf(LibraryFilter.ALL) }
     var selectedTagId by remember { mutableStateOf<String?>(null) }
@@ -175,8 +196,9 @@ fun LibraryScreen(
             val tgtEd = if (target == ScreenTarget.SHARED) sharedEd else editStore.loadAll(target)
             val allTags = tagStore.loadTags()
             val allTagLinks = tagStore.loadAllAssignments()
+            val pair = WallAuditionDatabase.getInstance(context).loadDayNightPair(ScreenTarget.SHARED)
             val undo = store.hasUndo(target)
-            listOf(sharedDec, tgtDec, sharedEd, tgtEd, allTags, allTagLinks, undo)
+            listOf(sharedDec, tgtDec, sharedEd, tgtEd, allTags, allTagLinks, pair, undo)
         }
         @Suppress("UNCHECKED_CAST")
         val sharedDec = loaded[0] as Map<String, Decision>
@@ -190,7 +212,8 @@ fun LibraryScreen(
         val allTags = loaded[4] as List<WallpaperTag>
         @Suppress("UNCHECKED_CAST")
         val allTagLinks = loaded[5] as Map<String, Set<String>>
-        val undo = loaded[6] as Boolean
+        val loadedPair = loaded[6] as DayNightPair
+        val undo = loaded[7] as Boolean
 
         sharedDecisions.clear(); sharedDecisions.putAll(sharedDec)
         targetDecisions.clear(); targetDecisions.putAll(tgtDec)
@@ -198,6 +221,7 @@ fun LibraryScreen(
         targetEdits.clear(); targetEdits.putAll(tgtEd)
         tags.clear(); tags.addAll(allTags)
         wallpaperTags.clear(); wallpaperTags.putAll(allTagLinks)
+        dayNightPair = loadedPair
         canUndo = undo
     }
 
@@ -435,11 +459,195 @@ fun LibraryScreen(
         }
     }
 
+    val writeGrantLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            repository.grantWritePermission(uri)
+            scan(useCacheFirst = false)
+        }
+    }
+
+    val backupExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { destUri ->
+        if (destUri != null) {
+            scope.launch {
+                val res = BackupManager.exportToUri(context, destUri)
+                if (res.isSuccess) {
+                    val p = res.getOrThrow()
+                    backupStatusIsError = false
+                    backupStatusMessage = context.getString(
+                        R.string.backup_export_success,
+                        p.decisions.size,
+                        p.customTagCount,
+                    )
+                } else {
+                    backupStatusIsError = true
+                    backupStatusMessage = context.getString(R.string.backup_export_error)
+                }
+            }
+        }
+    }
+
+    val backupImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { srcUri ->
+        if (srcUri != null) {
+            scope.launch {
+                when (val decoded = BackupManager.readAndValidate(context, srcUri)) {
+                    is BackupDecodeResult.Success -> {
+                        pendingBackupPreview = decoded.payload
+                        backupStatusIsError = false
+                        backupStatusMessage = null
+                    }
+                    is BackupDecodeResult.Invalid -> {
+                        backupStatusIsError = true
+                        backupStatusMessage = context.getString(R.string.backup_invalid_file)
+                    }
+                }
+            }
+        }
+    }
+
+    fun resolvedEditFor(item: Wallpaper, target: ScreenTarget = activeTarget): EditState =
+        TargetRules.resolveEdit(
+            fingerprint = keyOf(item),
+            target = target,
+            targetEdits = if (target == ScreenTarget.SHARED) sharedEdits else targetEdits,
+            sharedEdits = sharedEdits,
+        ).edit
+
+    fun assignDayNightSlot(item: Wallpaper, isNight: Boolean) {
+        scope.launch {
+            val fp = ensureKey(item)
+            val updated = if (isNight) {
+                dayNightPair.copy(
+                    nightUri = item.uri.toString(),
+                    nightFingerprint = fp,
+                    nightName = item.name,
+                )
+            } else {
+                dayNightPair.copy(
+                    dayUri = item.uri.toString(),
+                    dayFingerprint = fp,
+                    dayName = item.name,
+                )
+            }
+            dayNightPair = updated
+            liveController.saveDayNightPair(updated)
+            statusBannerMessage = context.getString(
+                if (isNight) R.string.day_night_assigned_night else R.string.day_night_assigned_day,
+                item.name,
+            )
+        }
+    }
+
+    fun executeFavoritesAction(item: Wallpaper, destTreeUri: Uri, moveInsteadOfCopy: Boolean) {
+        winnerBusy = true
+        scope.launch {
+            val ok = SafFileOperations.copyOrMoveToFolder(
+                context = context,
+                item = item,
+                sourceRoots = folders.map { it.uri },
+                destTreeUri = destTreeUri,
+                moveInsteadOfCopy = moveInsteadOfCopy,
+            )
+            winnerBusy = false
+            winnerToolsItem = null
+            statusBannerMessage = context.getString(
+                when {
+                    ok && moveInsteadOfCopy -> R.string.winner_favorites_moved
+                    ok -> R.string.winner_favorites_copied
+                    else -> R.string.winner_action_failed
+                },
+            )
+            if (ok && moveInsteadOfCopy) {
+                scan(useCacheFirst = false)
+            }
+        }
+    }
+
+    val favoritesFolderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri ->
+        if (treeUri != null) {
+            repository.grantWritePermission(treeUri)
+            settingsStore.update { it.copy(favoritesFolderUri = treeUri.toString()) }
+            val pending = pendingFavoritesRequest
+            pendingFavoritesRequest = null
+            if (pending != null) {
+                executeFavoritesAction(pending.first, treeUri, pending.second)
+            }
+        } else {
+            pendingFavoritesRequest = null
+        }
+    }
+
+    val editedCopyLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("image/jpeg"),
+    ) { destUri ->
+        val item = pendingEditedCopyItem
+        pendingEditedCopyItem = null
+        if (destUri != null && item != null) {
+            winnerBusy = true
+            scope.launch {
+                val metrics = context.resources.displayMetrics
+                val ok = EditedWallpaperExporter.exportEditedCopyToUri(
+                    context = context,
+                    sourceUri = item.uri,
+                    destUri = destUri,
+                    width = metrics.widthPixels,
+                    height = metrics.heightPixels,
+                    edit = resolvedEditFor(item),
+                    mimeType = "image/jpeg",
+                )
+                winnerBusy = false
+                winnerToolsItem = null
+                statusBannerMessage = context.getString(
+                    if (ok) R.string.winner_save_copy_success else R.string.winner_action_failed,
+                )
+            }
+        }
+    }
+
+    fun startSaveEditedCopy(item: Wallpaper) {
+        pendingEditedCopyItem = item
+        editedCopyLauncher.launch(EditedWallpaperExporter.suggestedCopyName(item.name, "image/jpeg"))
+    }
+
+    fun applyWinnerStatic(item: Wallpaper, target: ScreenTarget) {
+        winnerBusy = true
+        scope.launch {
+            val metrics = context.resources.displayMetrics
+            val key = ensureKey(item)
+            val sharedEd = sharedEdits[key] ?: EditState()
+            val homeEd = withContext(Dispatchers.IO) { editStore.loadAll(ScreenTarget.HOME)[key] } ?: sharedEd
+            val lockEd = withContext(Dispatchers.IO) { editStore.loadAll(ScreenTarget.LOCK)[key] } ?: sharedEd
+            val ok = EditedWallpaperExporter.applyStaticWinner(
+                context = context,
+                uri = item.uri,
+                width = metrics.widthPixels,
+                height = metrics.heightPixels,
+                target = target,
+                homeEdit = homeEd,
+                lockEdit = lockEd,
+            )
+            winnerBusy = false
+            winnerToolsItem = null
+            statusBannerMessage = context.getString(
+                if (ok) R.string.winner_apply_success else R.string.winner_action_failed,
+            )
+        }
+    }
+
     BackHandler(enabled = session != null) { session = null }
     BackHandler(enabled = liveSetupSession != null) { liveSetupSession = null }
-    BackHandler(enabled = showSummary && session == null) { showSummary = false }
+    BackHandler(enabled = showCleanup) { showCleanup = false }
+    BackHandler(enabled = showTournament && session == null) { showTournament = false }
+    BackHandler(enabled = showSummary && !showCleanup && session == null) { showSummary = false }
     BackHandler(enabled = showSettings) { showSettings = false; openAddTagInSettings = false }
-    BackHandler(enabled = showSearch && !showSettings && !showSummary && session == null) {
+    BackHandler(enabled = showSearch && !showSettings && !showSummary && !showCleanup && !showTournament && session == null) {
         showSearch = false
     }
 
@@ -452,6 +660,10 @@ fun LibraryScreen(
     }
 
     if (showSettings) {
+        val allLibraryWallpapers = (state as? LibraryState.Ready)?.wallpapers.orEmpty()
+        val availableUris = remember(allLibraryWallpapers) {
+            allLibraryWallpapers.mapTo(HashSet()) { it.uri.toString() }
+        }
         SettingsScreen(
             settings = appSettings,
             folders = folders.toList(),
@@ -478,11 +690,145 @@ fun LibraryScreen(
             onCreateTag = { name -> createTag(name) },
             onRenameTag = { id, name -> renameTag(id, name) },
             onDeleteTag = { id -> deleteTag(id) },
+            dayNightPair = dayNightPair,
+            availableWallpaperUris = availableUris,
+            backupPendingPreview = pendingBackupPreview,
+            backupStatusMessage = backupStatusMessage,
+            backupStatusIsError = backupStatusIsError,
+            onClearDaySlot = {
+                val updated = dayNightPair.copy(dayUri = "", dayFingerprint = "", dayName = "")
+                dayNightPair = updated
+                liveController.saveDayNightPair(updated)
+            },
+            onClearNightSlot = {
+                val updated = dayNightPair.copy(nightUri = "", nightFingerprint = "", nightName = "")
+                dayNightPair = updated
+                liveController.saveDayNightPair(updated)
+            },
+            onActivateDayNight = {
+                liveController.activateDayNightMode(dayNightPair)
+                LivePermissions.openLiveWallpaperChooser(context)
+            },
+            onReturnToAudition = {
+                liveController.returnToAuditionMode()
+            },
+            onExportBackup = {
+                backupExportLauncher.launch("wallaudition_backup.json")
+            },
+            onPickBackupToImport = {
+                backupImportLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+            },
+            onConfirmBackupImport = { replaceExisting ->
+                val payload = pendingBackupPreview ?: return@SettingsScreen
+                pendingBackupPreview = null
+                scope.launch {
+                    val uriByFp = buildMap {
+                        allLibraryWallpapers.forEach { wp ->
+                            val fp = keyOf(wp)
+                            if (fp.isNotEmpty()) put(fp, wp.uri.toString())
+                        }
+                    }
+                    val res = BackupManager.applyImport(context, payload, replaceExisting, uriByFp)
+                    if (res.isSuccess) {
+                        hydrateStores(activeTarget)
+                        liveController.refreshTagsAndStores()
+                        backupStatusIsError = false
+                        backupStatusMessage = context.getString(
+                            if (replaceExisting) R.string.backup_import_replaced else R.string.backup_import_merged,
+                        )
+                    } else {
+                        backupStatusIsError = true
+                        backupStatusMessage = context.getString(R.string.backup_invalid_file)
+                    }
+                }
+            },
+            onDismissBackupPreview = { pendingBackupPreview = null },
             onClose = {
                 showSettings = false
                 openAddTagInSettings = false
                 liveController.refreshTagsAndStores()
             },
+        )
+        return
+    }
+
+    winnerToolsItem?.let { targetItem ->
+        WinnerToolsDialog(
+            wallpaper = targetItem,
+            analysis = analysisMap[targetItem.uri.toString()],
+            favoritesFolderUri = appSettings.favoritesFolderUri,
+            isBusy = winnerBusy,
+            onApplyStatic = { applyTarget -> applyWinnerStatic(targetItem, applyTarget) },
+            onSaveEditedCopy = { startSaveEditedCopy(targetItem) },
+            onCopyOrMoveToFavorites = { moveInstead ->
+                val savedUriStr = appSettings.favoritesFolderUri
+                val savedUri = savedUriStr.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                if (savedUri == null || !SafFileOperations.hasWritePermission(context, savedUri)) {
+                    pendingFavoritesRequest = targetItem to moveInstead
+                    favoritesFolderLauncher.launch(null)
+                } else {
+                    executeFavoritesAction(targetItem, savedUri, moveInstead)
+                }
+            },
+            onPickFavoritesFolder = {
+                pendingFavoritesRequest = null
+                favoritesFolderLauncher.launch(null)
+            },
+            onShare = {
+                EditedWallpaperExporter.shareWallpaper(
+                    context = context,
+                    uri = targetItem.uri,
+                    mimeType = targetItem.mimeType,
+                    title = targetItem.name,
+                )
+            },
+            onSetAsDay = {
+                assignDayNightSlot(targetItem, isNight = false)
+                winnerToolsItem = null
+            },
+            onSetAsNight = {
+                assignDayNightSlot(targetItem, isNight = true)
+                winnerToolsItem = null
+            },
+            onDismiss = { winnerToolsItem = null },
+        )
+    }
+
+    if (showCleanup) {
+        val currentWallpapers = (state as? LibraryState.Ready)?.wallpapers.orEmpty()
+        CleanupScreen(
+            wallpapers = currentWallpapers,
+            roots = folders.map { it.uri },
+            keyOf = ::keyOf,
+            decisionOf = { item ->
+                TargetRules.resolveDecision(
+                    fingerprint = keyOf(item),
+                    target = activeTarget,
+                    targetDecisions = targetDecisions,
+                    sharedDecisions = sharedDecisions,
+                ).decision
+            },
+            duplicateReport = cleanupDuplicateReport,
+            onRequestWritePermission = { writeGrantLauncher.launch(null) },
+            onFilesChanged = { scan(useCacheFirst = false) },
+            onClose = { showCleanup = false },
+        )
+        return
+    }
+
+    if (showTournament && session == null) {
+        TournamentScreen(
+            contestants = tournamentItems,
+            editOf = { item -> resolvedEditFor(item) },
+            gridColumns = appSettings.defaultGridColumns,
+            onOpenWinnerTools = { winnerToolsItem = it },
+            onSetAsDay = { assignDayNightSlot(it, isNight = false) },
+            onSetAsNight = { assignDayNightSlot(it, isNight = true) },
+            onSaveEditedCopy = { startSaveEditedCopy(it) },
+            onShare = { wp ->
+                EditedWallpaperExporter.shareWallpaper(context, wp.uri, wp.mimeType, wp.name)
+            },
+            onClose = { showTournament = false },
         )
         return
     }
@@ -510,6 +856,10 @@ fun LibraryScreen(
                     tagId = null,
                     target = activeTarget,
                 )
+            },
+            onOpenCleanup = { report ->
+                cleanupDuplicateReport = report
+                showCleanup = true
             },
             onClose = { showSummary = false },
         )
@@ -707,6 +1057,7 @@ fun LibraryScreen(
                 }
             },
             onCreateTag = { name, wallpaper -> createTag(name, attachTo = wallpaper) },
+            onOpenWinnerTools = { wallpaper -> winnerToolsItem = wallpaper },
             onClose = { session = null },
         )
         return
@@ -845,6 +1196,39 @@ fun LibraryScreen(
                     tagsOf = { key -> wallpaperTags[key].orEmpty() },
                     analysisOf = { item -> analysisMap[item.uri.toString()] },
                 )
+
+                statusBannerMessage?.let { msg ->
+                    Card(
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = { statusBannerMessage = null },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(stringResource(R.string.live_dismiss))
+                            }
+                        }
+                    }
+                }
 
                 if (showSmartFilters) {
                     SmartFiltersDialog(
@@ -994,6 +1378,20 @@ fun LibraryScreen(
                                 .heightIn(min = 48.dp)
                                 .testTag("summary_button"),
                         )
+                    }
+                    if (visible.size >= 2) {
+                        item {
+                            AssistChip(
+                                onClick = {
+                                    tournamentItems = visible
+                                    showTournament = true
+                                },
+                                label = { Text(stringResource(R.string.tournament_button)) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("tournament_button"),
+                            )
+                        }
                     }
                 }
                 if (showSearch || smartFilters.searchQuery.isNotBlank()) {

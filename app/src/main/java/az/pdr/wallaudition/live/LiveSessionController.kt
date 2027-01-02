@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import az.pdr.wallaudition.data.WallAuditionDatabase
 import az.pdr.wallaudition.editor.CropMath
 import az.pdr.wallaudition.editor.EditState
 import az.pdr.wallaudition.editor.EditStore
@@ -49,6 +50,8 @@ data class LiveSessionState(
     val wallpaperTags: Map<String, Set<String>> = emptyMap(),
     val resolvedFingerprints: Map<String, String> = emptyMap(),
     val settings: AppSettings = AppSettings(),
+    val dayNightPair: DayNightPair = DayNightPair(),
+    val isSystemDark: Boolean = false,
     val slideshowStatus: SlideshowStatus = SlideshowStatus.OFF,
     val canUndo: Boolean = false,
     val endedNoticePending: Boolean = false,
@@ -56,15 +59,28 @@ data class LiveSessionState(
     val colorMode: ColorUpdateMode get() = settings.colorMode
     val scrollMode: ScrollMode get() = settings.scrollMode
     val barSettings: FloatingBarSettings get() = settings.bar
+    val engineMode: EngineMode get() = settings.engineMode
+    val permanentTopContrast: Boolean get() = settings.permanentTopContrast
 
     val currentWallpaper: Wallpaper?
         get() = items.getOrNull(currentIndex)
 
+    private val activeDayNightSlot: ResolvedDayNightSlot?
+        get() = if (settings.engineMode == EngineMode.DAY_NIGHT) {
+            DayNightRules.resolveSlot(pair = dayNightPair, isSystemDark = isSystemDark)
+        } else {
+            null
+        }
+
     val displayUri: Uri?
-        get() = currentWallpaper?.uri ?: fallbackUri
+        get() = activeDayNightSlot?.let { runCatching { Uri.parse(it.uriString) }.getOrNull() }
+            ?: currentWallpaper?.uri
+            ?: fallbackUri
 
     val currentKey: String
         get() {
+            val slot = activeDayNightSlot
+            if (slot != null && slot.fingerprint.isNotEmpty()) return slot.fingerprint
             val item = currentWallpaper ?: return ""
             return resolvedFingerprints[item.uri.toString()] ?: item.fingerprint
         }
@@ -133,6 +149,7 @@ class LiveSessionController private constructor(context: Context) {
             selectedTagId = readLastTagId(),
             target = readLastTarget(settingsStore.current.defaultTarget),
             settings = settingsStore.current,
+            isSystemDark = readSystemDark(),
         ),
     )
     val state: StateFlow<LiveSessionState> = _state.asStateFlow()
@@ -224,6 +241,7 @@ class LiveSessionController private constructor(context: Context) {
         hasUndo: Boolean,
     ) {
         if (items.isEmpty()) return
+        settingsStore.update { it.copy(engineMode = EngineMode.AUDITION) }
         val safeIndex = LiveSessionLogic.wrapIndex(startIndex, items.size)
         val activeItem = items.getOrNull(safeIndex)
         stopSlideshowInternal(SlideshowStatus.OFF)
@@ -252,6 +270,8 @@ class LiveSessionController private constructor(context: Context) {
             wallpaperTags = wallpaperTags.toMap(),
             resolvedFingerprints = initialFingerprints.toMap(),
             settings = settingsStore.current,
+            dayNightPair = _state.value.dayNightPair,
+            isSystemDark = readSystemDark(),
             slideshowStatus = SlideshowStatus.OFF,
             canUndo = hasUndo,
             endedNoticePending = false,
@@ -283,6 +303,7 @@ class LiveSessionController private constructor(context: Context) {
                     targetEdits = if (savedTarget == ScreenTarget.SHARED) emptyMap() else editStore.loadAll(savedTarget),
                     tags = tagStore.loadTags(),
                     wallpaperTags = tagStore.loadAllAssignments(),
+                    dayNightPair = WallAuditionDatabase.getInstance(appContext).loadDayNightPair(ScreenTarget.SHARED),
                     hasUndo = decisionStore.hasUndo(savedTarget),
                 )
             }
@@ -342,6 +363,8 @@ class LiveSessionController private constructor(context: Context) {
                     wallpaperTags = disk.wallpaperTags,
                     resolvedFingerprints = resolvedMap,
                     settings = settingsStore.current,
+                    dayNightPair = disk.dayNightPair,
+                    isSystemDark = readSystemDark(),
                     canUndo = disk.hasUndo,
                 )
             }
@@ -360,6 +383,7 @@ class LiveSessionController private constructor(context: Context) {
                     targetEdits = if (target == ScreenTarget.SHARED) emptyMap() else editStore.loadAll(target),
                     tags = tagStore.loadTags(),
                     wallpaperTags = tagStore.loadAllAssignments(),
+                    dayNightPair = WallAuditionDatabase.getInstance(appContext).loadDayNightPair(ScreenTarget.SHARED),
                     hasUndo = decisionStore.hasUndo(target),
                 )
             }
@@ -371,10 +395,39 @@ class LiveSessionController private constructor(context: Context) {
                     targetEdits = if (current.target == ScreenTarget.SHARED) disk.sharedEdits else disk.targetEdits,
                     tags = disk.tags,
                     wallpaperTags = disk.wallpaperTags,
+                    dayNightPair = disk.dayNightPair,
+                    isSystemDark = readSystemDark(),
                     canUndo = disk.hasUndo,
                 )
             }
         }
+    }
+
+    fun updateSystemDark(isDark: Boolean) {
+        _state.update { current ->
+            if (current.isSystemDark == isDark) current else current.copy(isSystemDark = isDark)
+        }
+    }
+
+    fun saveDayNightPair(pair: DayNightPair) {
+        _state.update { it.copy(dayNightPair = pair) }
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                WallAuditionDatabase.getInstance(appContext).saveDayNightPair(pair)
+            }
+        }
+    }
+
+    /** Switches live engine to quiet permanent Day/Night mode and stops the floating bar. */
+    fun activateDayNightMode(pair: DayNightPair) {
+        saveDayNightPair(pair)
+        settingsStore.update { it.copy(engineMode = EngineMode.DAY_NIGHT) }
+        stopSession(showAndroid14Reminder = false)
+        _state.update { it.copy(dayNightPair = pair, isSystemDark = readSystemDark()) }
+    }
+
+    fun returnToAuditionMode() {
+        settingsStore.update { it.copy(engineMode = EngineMode.AUDITION) }
     }
 
     /**
@@ -382,6 +435,10 @@ class LiveSessionController private constructor(context: Context) {
      * WallAudition from the system picker and presses Home directly.
      */
     fun activateFromWallpaperServiceIfReady() {
+        if (settingsStore.current.engineMode == EngineMode.DAY_NIGHT) {
+            // Never launch the audition floating bar when running permanent Day/Night mode.
+            return
+        }
         val awaiting = sessionPrefs.getBoolean(KEY_AWAITING_APPLY, false)
         val wasActive = sessionPrefs.getBoolean(KEY_SESSION_ACTIVE, false)
         if (!awaiting && !wasActive) return
@@ -823,6 +880,10 @@ class LiveSessionController private constructor(context: Context) {
             ScreenTarget.valueOf(sessionPrefs.getString(KEY_LAST_TARGET, null) ?: "")
         }.getOrDefault(fallback)
 
+    private fun readSystemDark(): Boolean =
+        (appContext.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+
     private data class HydratedData(
         val sharedDecisions: Map<String, Decision>,
         val targetDecisions: Map<String, Decision>,
@@ -830,6 +891,7 @@ class LiveSessionController private constructor(context: Context) {
         val targetEdits: Map<String, EditState>,
         val tags: List<WallpaperTag>,
         val wallpaperTags: Map<String, Set<String>>,
+        val dayNightPair: DayNightPair,
         val hasUndo: Boolean,
     )
 

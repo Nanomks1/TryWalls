@@ -42,9 +42,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import az.pdr.wallaudition.R
 import az.pdr.wallaudition.analysis.SimilaritySensitivity
+import az.pdr.wallaudition.backup.BackupPayload
 import az.pdr.wallaudition.data.WallAuditionDatabase
 import az.pdr.wallaudition.library.SubfolderInfo
 import az.pdr.wallaudition.live.ColorUpdateMode
+import az.pdr.wallaudition.live.DayNightPair
 import az.pdr.wallaudition.live.FloatingBarSettings
 import az.pdr.wallaudition.live.FloatingBarSize
 import az.pdr.wallaudition.live.ScrollMode
@@ -81,6 +83,19 @@ internal fun SettingsScreen(
     onCreateTag: (String) -> Unit,
     onRenameTag: (String, String) -> Unit,
     onDeleteTag: (String) -> Unit,
+    dayNightPair: DayNightPair = DayNightPair(),
+    availableWallpaperUris: Set<String> = emptySet(),
+    backupPendingPreview: BackupPayload? = null,
+    backupStatusMessage: String? = null,
+    backupStatusIsError: Boolean = false,
+    onClearDaySlot: () -> Unit = {},
+    onClearNightSlot: () -> Unit = {},
+    onActivateDayNight: () -> Unit = {},
+    onReturnToAudition: () -> Unit = {},
+    onExportBackup: () -> Unit = {},
+    onPickBackupToImport: () -> Unit = {},
+    onConfirmBackupImport: (Boolean) -> Unit = {},
+    onDismissBackupPreview: () -> Unit = {},
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -545,6 +560,32 @@ internal fun SettingsScreen(
                 Text(stringResource(R.string.tags_add_new))
             }
         }
+
+        // 5.5 Permanent Day/Night Live Wallpaper Mode
+        DayNightSettingsCard(
+            pair = dayNightPair,
+            engineMode = settings.engineMode,
+            permanentTopContrast = settings.permanentTopContrast,
+            availableUris = availableWallpaperUris,
+            onToggleTopContrast = { enabled ->
+                onUpdateSettings { it.copy(permanentTopContrast = enabled) }
+            },
+            onClearDay = onClearDaySlot,
+            onClearNight = onClearNightSlot,
+            onActivateDayNight = onActivateDayNight,
+            onReturnToAudition = onReturnToAudition,
+        )
+
+        // 5.8 Backup & Restore
+        BackupRestoreCard(
+            pendingPreview = backupPendingPreview,
+            statusMessage = backupStatusMessage,
+            statusIsError = backupStatusIsError,
+            onExportBackup = onExportBackup,
+            onPickBackupToImport = onPickBackupToImport,
+            onConfirmImport = onConfirmBackupImport,
+            onDismissPreview = onDismissBackupPreview,
+        )
 
         // 6. Reset defaults
         OutlinedButton(

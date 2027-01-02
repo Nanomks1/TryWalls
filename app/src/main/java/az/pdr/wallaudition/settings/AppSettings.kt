@@ -3,6 +3,7 @@ package az.pdr.wallaudition.settings
 import android.content.Context
 import az.pdr.wallaudition.analysis.SimilaritySensitivity
 import az.pdr.wallaudition.live.ColorUpdateMode
+import az.pdr.wallaudition.live.EngineMode
 import az.pdr.wallaudition.live.FloatingBarSettings
 import az.pdr.wallaudition.live.FloatingBarSize
 import az.pdr.wallaudition.live.LiveSessionLogic
@@ -28,6 +29,9 @@ data class AppSettings(
     val defaultGridColumns: Int = 4,
     val similaritySensitivity: SimilaritySensitivity = SimilaritySensitivity.BALANCED,
     val autoAnalyzeInBackground: Boolean = true,
+    val engineMode: EngineMode = EngineMode.AUDITION,
+    val permanentTopContrast: Boolean = false,
+    val favoritesFolderUri: String = "",
 )
 
 /**
@@ -94,6 +98,10 @@ class AppSettingsStore private constructor(context: Context) {
             SimilaritySensitivity.valueOf(prefs.getString(KEY_SIMILARITY_SENSITIVITY, null) ?: "")
         }.getOrDefault(SimilaritySensitivity.BALANCED)
 
+        val engineMode = runCatching {
+            EngineMode.valueOf(prefs.getString(KEY_ENGINE_MODE, null) ?: "")
+        }.getOrDefault(EngineMode.AUDITION)
+
         return AppSettings(
             defaultTarget = defaultTarget,
             colorMode = colorMode,
@@ -117,6 +125,9 @@ class AppSettingsStore private constructor(context: Context) {
             defaultGridColumns = if (prefs.getInt(KEY_GRID_COLUMNS, 4) == 5) 5 else 4,
             similaritySensitivity = sensitivity,
             autoAnalyzeInBackground = prefs.getBoolean(KEY_AUTO_ANALYZE, true),
+            engineMode = engineMode,
+            permanentTopContrast = prefs.getBoolean(KEY_PERMANENT_TOP_CONTRAST, false),
+            favoritesFolderUri = prefs.getString(KEY_FAVORITES_FOLDER_URI, null).orEmpty(),
         )
     }
 
@@ -174,6 +185,9 @@ class AppSettingsStore private constructor(context: Context) {
             .putInt(KEY_GRID_COLUMNS, s.defaultGridColumns)
             .putString(KEY_SIMILARITY_SENSITIVITY, s.similaritySensitivity.name)
             .putBoolean(KEY_AUTO_ANALYZE, s.autoAnalyzeInBackground)
+            .putString(KEY_ENGINE_MODE, s.engineMode.name)
+            .putBoolean(KEY_PERMANENT_TOP_CONTRAST, s.permanentTopContrast)
+            .putString(KEY_FAVORITES_FOLDER_URI, s.favoritesFolderUri)
             .apply()
     }
 
@@ -198,6 +212,9 @@ class AppSettingsStore private constructor(context: Context) {
         private const val KEY_GRID_COLUMNS = "grid_columns"
         private const val KEY_SIMILARITY_SENSITIVITY = "similarity_sensitivity"
         private const val KEY_AUTO_ANALYZE = "auto_analyze_bg"
+        private const val KEY_ENGINE_MODE = "engine_mode"
+        private const val KEY_PERMANENT_TOP_CONTRAST = "permanent_top_contrast"
+        private const val KEY_FAVORITES_FOLDER_URI = "favorites_folder_uri"
 
         @Volatile
         private var instance: AppSettingsStore? = null

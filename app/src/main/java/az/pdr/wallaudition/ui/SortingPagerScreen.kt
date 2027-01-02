@@ -102,6 +102,7 @@ internal fun SortingPagerScreen(
     onEditPersist: (Wallpaper, EditState) -> Unit,
     onToggleTag: (Wallpaper, String) -> Unit,
     onCreateTag: (String, Wallpaper) -> Unit,
+    onOpenWinnerTools: ((Wallpaper) -> Unit)? = null,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -370,6 +371,16 @@ internal fun SortingPagerScreen(
                     modifier = Modifier.testTag("viewer_back_button"),
                 )
                 Box(Modifier.weight(1f))
+                if (onOpenWinnerTools != null) {
+                    ControlButton(
+                        text = stringResource(R.string.winner_button_short),
+                        onClick = {
+                            flushPendingEdit()
+                            onOpenWinnerTools(sessionItems[pagerState.currentPage])
+                        },
+                        modifier = Modifier.testTag("viewer_winner_tools_button"),
+                    )
+                }
                 ControlButton(
                     text = stringResource(R.string.tags_title),
                     onClick = { showTagPicker = true },

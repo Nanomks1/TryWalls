@@ -37,12 +37,14 @@ object SoftwareBlur {
     suspend fun blurBitmap(
         source: Bitmap,
         amount: Float,
+        maxSide: Int = MAX_PREVIEW_SIDE,
     ): Bitmap? = withContext(Dispatchers.Default) {
         if (source.isRecycled) return@withContext null
         val clamped = amount.coerceIn(0f, 1f)
         if (clamped <= 0.01f) return@withContext null
+        val targetSide = maxSide.coerceIn(128, 720)
         val longest = max(source.width, source.height).coerceAtLeast(1)
-        val scale = MAX_PREVIEW_SIDE.toFloat() / longest.toFloat()
+        val scale = targetSide.toFloat() / longest.toFloat()
         val working = if (scale < 1f) {
             val w = (source.width * scale).roundToInt().coerceAtLeast(1)
             val h = (source.height * scale).roundToInt().coerceAtLeast(1)
@@ -50,8 +52,9 @@ object SoftwareBlur {
         } else {
             source.copy(Bitmap.Config.ARGB_8888, false)
         } ?: return@withContext null
-        val radius = (clamped * MAX_RADIUS).roundToInt().coerceIn(1, MAX_RADIUS)
-        boxBlur(working, radius, passes = 3)
+        val scaledRadius = (clamped * MAX_RADIUS * (targetSide.toFloat() / MAX_PREVIEW_SIDE)).roundToInt()
+            .coerceIn(1, 24)
+        boxBlur(working, scaledRadius, passes = 3)
     }
 
     private fun decodeDownsampled(

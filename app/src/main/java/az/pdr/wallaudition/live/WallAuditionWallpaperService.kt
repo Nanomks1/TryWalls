@@ -1,10 +1,13 @@
 package az.pdr.wallaudition.live
 
 import android.app.WallpaperColors
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Shader
 import android.net.Uri
 import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
@@ -66,6 +69,8 @@ class WallAuditionWallpaperService : WallpaperService() {
         private var currentXOffset: Float = 0.5f
         private var currentScrollMode: ScrollMode = ScrollMode.CENTERED
         private var currentColorMode: ColorUpdateMode = LiveSessionLogic.DEFAULT_COLOR_MODE
+        private var currentEngineMode: EngineMode = EngineMode.AUDITION
+        private var currentPermanentTopContrast: Boolean = false
         private var currentEdit: EditState = EditState()
         private var visible: Boolean = false
 
@@ -81,8 +86,15 @@ class WallAuditionWallpaperService : WallpaperService() {
 
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             super.onCreate(surfaceHolder)
+            syncSystemDark()
             controller.ensureHydratedFromDisk()
             startObserving()
+        }
+
+        private fun syncSystemDark() {
+            val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+            controller.updateSystemDark(isDark)
         }
 
         override fun onSurfaceChanged(
@@ -118,6 +130,7 @@ class WallAuditionWallpaperService : WallpaperService() {
                 controller.setSurfaceVisible(visible)
             }
             if (visible) {
+                syncSystemDark()
                 controller.ensureHydratedFromDisk()
                 if (!isPreview) {
                     controller.activateFromWallpaperServiceIfReady()
@@ -125,6 +138,8 @@ class WallAuditionWallpaperService : WallpaperService() {
                 val state = controller.state.value
                 currentScrollMode = state.scrollMode
                 currentColorMode = state.colorMode
+                currentEngineMode = state.engineMode
+                currentPermanentTopContrast = state.permanentTopContrast
                 currentEdit = CropMath.clamp(state.currentEdit)
                 val targetUri = state.displayUri
                 if (targetUri != cachedUri || (targetUri != null && cachedBitmap == null)) {
@@ -190,6 +205,8 @@ class WallAuditionWallpaperService : WallpaperService() {
                             uri = it.displayUri,
                             scrollMode = it.scrollMode,
                             colorMode = it.colorMode,
+                            engineMode = it.engineMode,
+                            permanentTopContrast = it.permanentTopContrast,
                             edit = CropMath.clamp(it.currentEdit),
                         )
                     }
@@ -197,17 +214,21 @@ class WallAuditionWallpaperService : WallpaperService() {
                     .collect { snapshot ->
                         val scrollChanged = snapshot.scrollMode != currentScrollMode
                         val colorModeChanged = snapshot.colorMode != currentColorMode
+                        val contrastChanged = snapshot.engineMode != currentEngineMode ||
+                            snapshot.permanentTopContrast != currentPermanentTopContrast
                         val editChanged = snapshot.edit != currentEdit
                         val oldBlurStep = quantizeBlurStep(currentEdit.blur)
                         val newBlurStep = quantizeBlurStep(snapshot.edit.blur)
                         currentScrollMode = snapshot.scrollMode
                         currentColorMode = snapshot.colorMode
+                        currentEngineMode = snapshot.engineMode
+                        currentPermanentTopContrast = snapshot.permanentTopContrast
                         currentEdit = snapshot.edit
 
                         if (snapshot.uri != cachedUri || (snapshot.uri != null && cachedBitmap == null)) {
                             loadAndDraw(snapshot.uri)
                         } else {
-                            if (editChanged || scrollChanged) {
+                            if (editChanged || scrollChanged || contrastChanged) {
                                 drawCurrentFrame()
                             }
                             if (newBlurStep != oldBlurStep || (newBlurStep > 0 && blurredStep != newBlurStep)) {
@@ -355,6 +376,21 @@ class WallAuditionWallpaperService : WallpaperService() {
                             getString(R.string.live_engine_empty_hint)
                         },
                     )
+                } else if (currentEngineMode == EngineMode.DAY_NIGHT && currentPermanentTopContrast) {
+                    // Opt-in subtle top scrim strictly in permanent Day/Night mode (OFF by default).
+                    val scrimHeight = canvas.height * 0.24f
+                    val gradientPaint = Paint().apply {
+                        shader = LinearGradient(
+                            0f,
+                            0f,
+                            0f,
+                            scrimHeight,
+                            Color.argb(135, 0, 0, 0),
+                            Color.TRANSPARENT,
+                            Shader.TileMode.CLAMP,
+                        )
+                    }
+                    canvas.drawRect(0f, 0f, canvas.width.toFloat(), scrimHeight, gradientPaint)
                 }
             } catch (_: IllegalArgumentException) {
                 // Surface may tear down while rotating or exiting preview.
@@ -416,10 +452,19 @@ class WallAuditionWallpaperService : WallpaperService() {
             (blur.coerceIn(0f, 1f) * BLUR_STEPS).roundToInt().coerceIn(0, BLUR_STEPS)
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val isDark = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        LiveSessionController.getInstance(applicationContext).updateSystemDark(isDark)
+    }
+
     private data class RenderSnapshot(
         val uri: Uri?,
         val scrollMode: ScrollMode,
         val colorMode: ColorUpdateMode,
+        val engineMode: EngineMode,
+        val permanentTopContrast: Boolean,
         val edit: EditState,
     )
 

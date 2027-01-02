@@ -76,16 +76,33 @@ class LibraryRepository(context: Context) {
     }
 
     fun addFolder(uri: Uri) {
-        runCatching {
+        val grantedBoth = runCatching {
             appContext.contentResolver.takePersistableUriPermission(
                 uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
             )
+            true
+        }.getOrDefault(false)
+        if (!grantedBoth) {
+            runCatching {
+                appContext.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
         }
         val displayName = friendlyFolderName(uri)
         prefs.edit().putString(KEY_FOLDER, uri.toString()).apply()
         db.upsertFolder(uri, displayName)
     }
+
+    fun grantWritePermission(uri: Uri): Boolean = runCatching {
+        appContext.contentResolver.takePersistableUriPermission(
+            uri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+        )
+        true
+    }.getOrDefault(false)
 
     fun saveFolder(uri: Uri) = addFolder(uri)
 

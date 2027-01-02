@@ -7,9 +7,16 @@ import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
 import az.pdr.wallaudition.analysis.ColorFamily
 import az.pdr.wallaudition.analysis.WallpaperAnalysis
+import az.pdr.wallaudition.backup.BackupDecisionEntry
+import az.pdr.wallaudition.backup.BackupEditEntry
+import az.pdr.wallaudition.backup.BackupPayload
+import az.pdr.wallaudition.backup.BackupTagEntry
+import az.pdr.wallaudition.backup.BackupTagLink
 import az.pdr.wallaudition.editor.CropMath
 import az.pdr.wallaudition.editor.EditState
 import az.pdr.wallaudition.library.Wallpaper
+import az.pdr.wallaudition.live.DayNightPair
+import az.pdr.wallaudition.live.DayNightRules
 import az.pdr.wallaudition.sorting.Decision
 import az.pdr.wallaudition.sorting.ScreenTarget
 import az.pdr.wallaudition.sorting.SortingLogic
@@ -101,6 +108,7 @@ class WallAuditionDatabase private constructor(
         )
         createTagTables(db)
         createAnalysisAndExclusionTables(db)
+        createDayNightTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -109,6 +117,9 @@ class WallAuditionDatabase private constructor(
         }
         if (oldVersion < 3) {
             createAnalysisAndExclusionTables(db)
+        }
+        if (oldVersion < 4) {
+            createDayNightTable(db)
         }
     }
 
@@ -177,6 +188,23 @@ class WallAuditionDatabase private constructor(
                 d_hash_variance REAL NOT NULL,
                 is_low_quality INTEGER NOT NULL,
                 analysis_version INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+    }
+
+    private fun createDayNightTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS day_night_pairs (
+                target TEXT PRIMARY KEY,
+                day_uri TEXT NOT NULL DEFAULT '',
+                day_fingerprint TEXT NOT NULL DEFAULT '',
+                day_name TEXT NOT NULL DEFAULT '',
+                night_uri TEXT NOT NULL DEFAULT '',
+                night_fingerprint TEXT NOT NULL DEFAULT '',
+                night_name TEXT NOT NULL DEFAULT '',
                 updated_at INTEGER NOT NULL
             )
             """.trimIndent(),
@@ -708,6 +736,234 @@ class WallAuditionDatabase private constructor(
         }
     }
 
+    /** Removes archived/deleted/moved URIs from scan cache without touching fingerprint decisions/tags. */
+    fun removeWallpapersByUris(uriStrings: Collection<String>) {
+        if (uriStrings.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (uriStr in uriStrings) {
+                db.delete("wallpapers", "uri = ?", arrayOf(uriStr))
+                db.delete("wallpaper_analysis", "uri = ?", arrayOf(uriStr))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun loadDayNightPair(target: ScreenTarget = ScreenTarget.SHARED): DayNightPair {
+        readableDatabase.rawQuery(
+            """
+            SELECT target, day_uri, day_fingerprint, day_name, night_uri, night_fingerprint, night_name
+            FROM day_night_pairs
+            WHERE target = ?
+            """.trimIndent(),
+            arrayOf(target.name),
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) return DayNightPair(target = target)
+            return DayNightPair(
+                target = target,
+                dayUri = cursor.getString(1),
+                dayFingerprint = cursor.getString(2),
+                dayName = cursor.getString(3),
+                nightUri = cursor.getString(4),
+                nightFingerprint = cursor.getString(5),
+                nightName = cursor.getString(6),
+            )
+        }
+    }
+
+    fun loadAllDayNightPairs(): List<DayNightPair> {
+        val list = mutableListOf<DayNightPair>()
+        readableDatabase.rawQuery(
+            """
+            SELECT target, day_uri, day_fingerprint, day_name, night_uri, night_fingerprint, night_name
+            FROM day_night_pairs
+            """.trimIndent(),
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val target = runCatching { ScreenTarget.valueOf(cursor.getString(0)) }
+                    .getOrDefault(ScreenTarget.SHARED)
+                val pair = DayNightPair(
+                    target = target,
+                    dayUri = cursor.getString(1),
+                    dayFingerprint = cursor.getString(2),
+                    dayName = cursor.getString(3),
+                    nightUri = cursor.getString(4),
+                    nightFingerprint = cursor.getString(5),
+                    nightName = cursor.getString(6),
+                )
+                if (!pair.isEmpty) list.add(pair)
+            }
+        }
+        return list
+    }
+
+    fun saveDayNightPair(pair: DayNightPair) {
+        val db = writableDatabase
+        if (pair.isEmpty) {
+            db.delete("day_night_pairs", "target = ?", arrayOf(pair.target.name))
+            return
+        }
+        val values = ContentValues().apply {
+            put("target", pair.target.name)
+            put("day_uri", pair.dayUri)
+            put("day_fingerprint", pair.dayFingerprint)
+            put("day_name", pair.dayName)
+            put("night_uri", pair.nightUri)
+            put("night_fingerprint", pair.nightFingerprint)
+            put("night_name", pair.nightName)
+            put("updated_at", System.currentTimeMillis())
+        }
+        db.insertWithOnConflict("day_night_pairs", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun exportBackupPayload(): BackupPayload {
+        val decisions = mutableListOf<BackupDecisionEntry>()
+        readableDatabase.rawQuery(
+            "SELECT fingerprint, target, decision FROM decisions WHERE fingerprint != ''",
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val fp = cursor.getString(0)
+                val target = runCatching { ScreenTarget.valueOf(cursor.getString(1)) }.getOrNull() ?: continue
+                val dec = runCatching { Decision.valueOf(cursor.getString(2)) }.getOrNull() ?: continue
+                decisions.add(BackupDecisionEntry(fp, target, dec))
+            }
+        }
+
+        val edits = mutableListOf<BackupEditEntry>()
+        readableDatabase.rawQuery(
+            "SELECT fingerprint, target, scale, offset_x, offset_y, dim, blur FROM edits WHERE fingerprint != ''",
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val fp = cursor.getString(0)
+                val target = runCatching { ScreenTarget.valueOf(cursor.getString(1)) }.getOrNull() ?: continue
+                val state = CropMath.clamp(
+                    EditState(
+                        scale = cursor.getFloat(2),
+                        offsetX = cursor.getFloat(3),
+                        offsetY = cursor.getFloat(4),
+                        dim = cursor.getFloat(5),
+                        blur = cursor.getFloat(6),
+                    ),
+                )
+                if (!state.isDefault) edits.add(BackupEditEntry(fp, target, state))
+            }
+        }
+
+        val tags = loadTags().map { BackupTagEntry(it.id, it.name, it.isPreset) }
+        val tagLinks = mutableListOf<BackupTagLink>()
+        readableDatabase.rawQuery(
+            "SELECT fingerprint, tag_id FROM wallpaper_tags WHERE fingerprint != ''",
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                tagLinks.add(BackupTagLink(cursor.getString(0), cursor.getString(1)))
+            }
+        }
+
+        return BackupPayload(
+            decisions = decisions,
+            edits = edits,
+            tags = tags,
+            wallpaperTags = tagLinks,
+            dayNightPairs = loadAllDayNightPairs(),
+        )
+    }
+
+    /**
+     * Imports a validated backup atomically in ONE SQLite transaction.
+     * - On Replace, preserves the 6 built-in preset tags (`is_preset = 1`).
+     * - Re-links Day/Night pairs to local URIs by matching file fingerprint.
+     */
+    fun importBackupPayload(
+        payload: BackupPayload,
+        replaceExisting: Boolean,
+        uriByFingerprint: Map<String, String>,
+    ) {
+        val now = System.currentTimeMillis()
+        val conflictMode = if (replaceExisting) {
+            SQLiteDatabase.CONFLICT_REPLACE
+        } else {
+            SQLiteDatabase.CONFLICT_IGNORE
+        }
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            if (replaceExisting) {
+                db.delete("decisions", null, null)
+                db.delete("edits", null, null)
+                db.delete("undo_history", null, null)
+                db.delete("wallpaper_tags", null, null)
+                db.delete("tags", "is_preset = 0", null)
+                db.delete("day_night_pairs", null, null)
+            }
+            for (tag in payload.tags) {
+                if (tag.isPreset) continue
+                val values = ContentValues().apply {
+                    put("id", tag.id)
+                    put("name", tag.name)
+                    put("is_preset", 0)
+                    put("created_at", now)
+                }
+                db.insertWithOnConflict("tags", null, values, conflictMode)
+            }
+            for (d in payload.decisions) {
+                val values = ContentValues().apply {
+                    put("fingerprint", d.fingerprint)
+                    put("target", d.target.name)
+                    put("decision", d.decision.name)
+                    put("updated_at", now)
+                }
+                db.insertWithOnConflict("decisions", null, values, conflictMode)
+            }
+            for (e in payload.edits) {
+                val c = CropMath.clamp(e.edit)
+                if (c.isDefault) continue
+                val values = ContentValues().apply {
+                    put("fingerprint", e.fingerprint)
+                    put("target", e.target.name)
+                    put("scale", c.scale)
+                    put("offset_x", c.offsetX)
+                    put("offset_y", c.offsetY)
+                    put("dim", c.dim)
+                    put("blur", c.blur)
+                    put("updated_at", now)
+                }
+                db.insertWithOnConflict("edits", null, values, conflictMode)
+            }
+            for (link in payload.wallpaperTags) {
+                val values = ContentValues().apply {
+                    put("fingerprint", link.fingerprint)
+                    put("tag_id", link.tagId)
+                    put("created_at", now)
+                }
+                db.insertWithOnConflict("wallpaper_tags", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+            }
+            for (pair in payload.dayNightPairs) {
+                val relinked = DayNightRules.relinkPairByFingerprint(pair, uriByFingerprint)
+                val values = ContentValues().apply {
+                    put("target", relinked.target.name)
+                    put("day_uri", relinked.dayUri)
+                    put("day_fingerprint", relinked.dayFingerprint)
+                    put("day_name", relinked.dayName)
+                    put("night_uri", relinked.nightUri)
+                    put("night_fingerprint", relinked.nightFingerprint)
+                    put("night_name", relinked.nightName)
+                    put("updated_at", now)
+                }
+                db.insertWithOnConflict("day_night_pairs", null, values, conflictMode)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     data class CachedFileMeta(
         val fingerprint: String,
         val sizeBytes: Long,
@@ -728,7 +984,7 @@ class WallAuditionDatabase private constructor(
 
     companion object {
         private const val DATABASE_NAME = "wallaudition.db"
-        private const val DATABASE_VERSION = 3
+        private const val DATABASE_VERSION = 4
 
         @Volatile
         private var instance: WallAuditionDatabase? = null

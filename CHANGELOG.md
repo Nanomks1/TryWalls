@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+### Phase 5 — Safe Cleanup, Tournament, Winner Tools, Day/Night Mode & Backup
+- Upgraded SQLite schema to **v4** (`day_night_pairs`) and `AppSettings` with
+  `engineMode` (`AUDITION` / `DAY_NIGHT`), opt-in `permanentTopContrast` (**OFF
+  by default**), and remembered `favoritesFolderUri`.
+- Added **safe batch cleanup (`CleanupScreen` + `SafFileOperations` +
+  `CleanupPlanner`)**: Archive to `_WallAudition_Rejected` (auto-excluded from
+  scans) as the default safe action, double-confirmed permanent delete with count
+  and MB, persisted write-permission check with re-grant prompt, `Best` duplicate
+  copy protection, and between-file stop/cancel. Decisions and tags stay preserved.
+- Added **side-by-side Tournament mode (`TournamentScreen` + `TournamentEngine`)**
+  with shuffle, odd-count automatic Bye, Skip, cross-round Undo, overlay preview
+  toggle, and direct Champion actions.
+- Added **Winner Tools (`WinnerToolsDialog` + `EditedWallpaperExporter`)**:
+  apply winner as static wallpaper (preserving separate Home/Lock edits), save
+  standalone edited copy (`540px` blur cap, JPEG 92%, original untouched), copy
+  or move to remembered favorites folder (Copy default), native share, and
+  assign as Day or Night slot.
+- Added **Permanent Day/Night live wallpaper mode** (`DayNightRules` +
+  `DayNightSettingsCard` + `WallAuditionWallpaperService`): switches
+  automatically with the system light/dark theme without the floating bar, and
+  exposes an opt-in top-bar contrast scrim (**OFF by default**, strictly scoped
+  to permanent mode, leaving auditioning `Honest` previews untouched).
+- Added **offline JSON Backup & Restore** (`BackupJsonCodec` pure Kotlin JSON +
+  `BackupManager` + `BackupRestoreCard`) with signature/schema validation,
+  pre-import count preview, explicit **Merge** vs double-confirmed **Replace**
+  (preserving preset tags), and fingerprint-based Day/Night relinking.
+- Added JVM unit tests for `CleanupPlanner`, `TournamentEngine`, `DayNightRules`,
+  and `BackupJsonCodec`, plus matching EN/AR strings. *(Implemented and unit-tested;
+  pending real-phone verification.)*
+
 ### Phase 4 — Large-Library Intelligence (Smart Filters, Duplicates, Contrast & Multi-Folder)
 - Upgraded SQLite schema to **v3** (`excluded_subfolders`, `wallpaper_analysis`)
   plus `AppSettings` options for visual similarity sensitivity (`STRICT` / `BALANCED`
